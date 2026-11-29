@@ -23,7 +23,7 @@ FetchContent_MakeAvailable(gta6_mod_sdk)
 add_library(cheat_menu_mod SHARED src/mod.cpp)
 target_include_directories(cheat_menu_mod PRIVATE "${gta6_mod_sdk_SOURCE_DIR}/include")
 target_compile_definitions(cheat_menu_mod PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(cheat_menu_mod PRIVATE /W4 /EHsc)
+target_compile_options(cheat_menu_mod PRIVATE /W4 /EHsc /utf-8) # vehicle_names.h holds UTF-8 text
 set_target_properties(cheat_menu_mod PROPERTIES OUTPUT_NAME "CheatMenuMod")
 
 # Same settings as the SDK: each build installs the mod into the folder the SDK host loads mods

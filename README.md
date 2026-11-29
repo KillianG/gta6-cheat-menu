@@ -15,11 +15,18 @@ mods into the game and draws their overlay.
 | Teleport to waypoint | ✅ Works across the whole map; the title streams the destination in |
 | Add money | ✅ Cash goes up at once; the HUD shows it on the next purchase |
 | Set time of day | ✅ |
+| Give weapon | ✅ Every weapon the game defines with a real model (115 on this build: pistols, rifles, shotguns, SMGs, melee, throwables), listed by its in-game name in the game's language and given at once with 500 rounds. See below for the carry limit |
 | Spawn vehicle | ⛔ Hidden for now: the vehicle is created but never inserted into the world, and the game crashes a little later. The code is still there, behind `vehicle_spawn_enabled` in `src/mod.cpp` |
-| God mode (vehicle), weapons | 🚧 Research in progress |
+| God mode (vehicle) | 🚧 Research in progress |
 
-In game, press **F5** to open the menu. Arrow keys move and change values (**Shift** for x100),
-**Enter** runs the selected row.
+In game, press **F5** to open the menu. Arrow keys move and change values (**Shift** for x100,
+x10 on the weapon list), **Enter** runs the selected row.
+
+**Weapons and the carry limit.** You carry two weapons plus the one in hand. When those are
+taken, a given weapon goes to your inventory without being equipped, and the menu says so. Drop
+one and give the weapon again. The list is read from the game itself once you are in game (its
+item database and presets), so it shows every weapon the game defines, named in the game's
+language.
 
 ## Install (prebuilt)
 
@@ -70,6 +77,15 @@ To hot reload the menu, rebuild it while it is loaded and press **F9** in game.
 Every address the menu uses is signature-checked and fails closed. The bindings (local player,
 waypoint, wallet, world clock, ped damage pipeline) are written up in the SDK's
 [`docs/build-6AF783D4.md`](https://github.com/KillianG/gta6-mod-sdk/blob/main/docs/build-6AF783D4.md).
+
+**Weapons** go through the game's own NPC loadout code, with no write to the inventory:
+- The game gives NPCs weapons through loadouts (`0x1404DD290`). A loadout entry names an item
+  preset, and that entry is turned into an inventory transaction.
+- The menu hands the player a one-entry loadout of its own. A hook on the loadout lookup returns
+  it for the menu's id only.
+- The player's inventory is normally refused by the loadout gate (`0x1404DD0A0`). The gate is
+  forced open for the duration of the menu's own call only.
+- The give runs on the game's update thread. The rounds come from the entry's ammunition count.
 
 ## Known limitations
 

@@ -104,6 +104,41 @@ constexpr float spawn_clearance = 5.0f; // never drop a vehicle within this of a
 // later. While off, the row is hidden and no vehicle hook is installed.
 constexpr bool vehicle_spawn_enabled = false;
 
+// Weapons are inventory items (kind E68A4A98). The title gives NPCs weapons through loadouts:
+// give_loadout(&out, entity, loadout id, reason, 0, 0, callback, callback, callback) looks the
+// loadout up (0x1411CF810: record {u32 id, entry pointers at +0x08, u16 count at +0x10}) and lets
+// each entry add an item to an inventory transaction. A plain item entry (vtable below, 0x30 bytes)
+// names an item preset at +0x1C and the rounds of ammunition at +0x24. We give the player a
+// one-entry fake loadout: the lookup hook returns it for our own id, and the gate 0x1404DD0A0,
+// which refuses the player's inventory (state C0000003 is not an AI one), is forced open for the
+// duration of our own call only. Runs on the frame tick, on the title thread.
+constexpr uintptr_t give_loadout_rva = 0x004DD290;
+constexpr uintptr_t loadout_gate_rva = 0x004DD0A0;
+constexpr uintptr_t loadout_lookup_rva = 0x011CF810;
+constexpr uintptr_t loadout_item_entry_vtable_rva = 0x063951D0;
+constexpr uint32_t weapon_give_reason = 0x3B8F078A; // the reason the title's own pickups use
+constexpr uint32_t weapon_loadout_id = 0xC0FFEE01;  // not a title loadout id
+constexpr uint32_t weapon_ammo = 500;              // rounds given with each weapon
+
+// The weapon list is read from the title at runtime, in the game's language:
+// - Item definitions: db = *(image+0xABB75A0); db+0x58 -> entries of 0x68 bytes sorted by type,
+//   db+0x60 u16 count; entry+0x10 item type hash, entry+0x18 item kind (E68A4A98 = weapon).
+// - Item presets: table = *(image+0xAAE38B8); +0x14 u32 count, +0x18 -> u32 offsets from
+//   *(image+0xAB83EC0); preset+0x20 its hash, preset+0x28 -> weapon descriptor (+0x20 item type).
+// - Display names are keyed by the item type: text_find 0x140C3F5D0(&context, hash, out) takes
+//   the text lock and returns a text value (an invalid context selects the current language).
+//   Value vtable 0x6501A20: +0x08 -> UTF-8; vtable 0x6501A60: +0x10 -> forms, first form +0x00.
+constexpr uintptr_t item_database_rva = 0x0ABB75A0;
+constexpr uintptr_t item_preset_table_rva = 0x0AAE38B8;
+constexpr uintptr_t metadata_heap_rva = 0x0AB83EC0;
+constexpr uintptr_t text_find_rva = 0x00C3F5D0;
+constexpr uintptr_t text_value_vtable_rva = 0x06501A20;
+constexpr uintptr_t text_forms_vtable_rva = 0x06501A60;
+constexpr uint32_t weapon_item_kind = 0xE68A4A98;
+constexpr size_t item_entry_size = 0x68;
+// Placeholder items of the weapon kind that have no model, stats or wheel icon.
+constexpr std::array<uint32_t, 4> placeholder_weapon_types = {0xA13BCF8E, 0xE33BF980, 0x7F0243FE, 0x5595784F};
+
 // God mode. Ped damage entry point (RVA 026D4660): reads the health (0x14062DE50), subtracts the
 // damage, sets the "killed" bit 0x04 of result+0x08 when health reaches 0 (or when result+0x08
 // has the forced-kill bit 0x40), then writes it through set_health 0x14191D9B0. Health itself is
@@ -134,6 +169,14 @@ constexpr code_signature ped_damage_event_signature = {
 constexpr std::array<code_signature, 3> vehicle_signatures = {{
     {vehicle_create_rva, {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0xE8, 0xD3, 0xFF, 0xFF}},
     {vehicle_register_rva, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x4C, 0x89, 0xC3, 0x48, 0x89}},
+    {frame_tick_rva, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x35, 0x82, 0x59}},
+}};
+
+constexpr std::array<code_signature, 5> weapon_signatures = {{
+    {text_find_rva, {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x4C, 0x8D, 0x35}},
+    {give_loadout_rva, {0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53}},
+    {loadout_gate_rva, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x01, 0x48, 0x89, 0xCF}},
+    {loadout_lookup_rva, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x85, 0xC9, 0x74, 0x53, 0x48, 0x8D}},
     {frame_tick_rva, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x35, 0x82, 0x59}},
 }};
 
@@ -308,11 +351,59 @@ std::atomic<uint32_t> last_other_handle{0};
 ped_damage_fn original_ped_damage = nullptr;
 ped_damage_event_fn original_ped_damage_event = nullptr;
 
+using give_loadout_fn = uintptr_t(__fastcall*)(uint32_t* out, uintptr_t entity, uint32_t loadout, uint32_t reason,
+    uint8_t flag5, uint8_t flag6, void* callback7, void* callback8, void* callback9);
+using loadout_gate_fn = uint8_t(__fastcall*)(uintptr_t owner);
+using loadout_lookup_fn = uintptr_t(__fastcall*)(uint32_t id);
+
+using text_find_fn = uintptr_t(__fastcall*)(uint64_t* context, uint32_t hash, void* out);
+
+struct catalog_weapon {
+    uint32_t type;
+    uint32_t preset;
+    char name[64]; // UTF-8, the game's language
+};
+
+bool weapons_bound = false;
+size_t selected_weapon = 0;
+std::array<catalog_weapon, 192> weapon_catalog{};
+size_t weapon_count = 0; // 0 until the catalog was read in game
+float weapon_catalog_timer = 0.0f;
+std::atomic<uint32_t> weapon_request{0}; // catalog index + 1 to give on the next frame tick
+std::atomic<int> weapon_result{0};       // 0 idle, 1 given, 2 fault, 3 no player
+std::atomic<uint32_t> weapon_result_index{0};
+loadout_gate_fn original_loadout_gate = nullptr;
+loadout_lookup_fn original_loadout_lookup = nullptr;
+thread_local bool giving_weapon = false;
+
+// The one-entry loadout handed to give_loadout. Written on the title thread right before the call.
+#pragma warning(push)
+#pragma warning(disable : 4324) // padded to its 16-byte alignment on purpose
+struct alignas(16) weapon_loadout {
+    uint8_t entry[0x30];   // item entry: +0x00 vtable, +0x1C preset hash
+    uintptr_t entries[1];  // -> entry
+    uint32_t id;           // the loadout record starts here: +0x00 id
+    uint32_t pad0;
+    uintptr_t entry_list;  // +0x08 entry pointers
+    uint16_t entry_count;  // +0x10
+    uint16_t pad1;
+    uint32_t pad2;
+};
+// give_loadout's three inplace callbacks, left empty (as the title's own NPC give does).
+struct alignas(16) empty_callbacks {
+    uint8_t big[0x70];
+    uint8_t first[0x40];
+    uint8_t second[0x40];
+};
+#pragma warning(pop)
+weapon_loadout weapon_give{};
+
 // Each row runs its action on Enter; rows with a value change it with Left/Right.
 enum class action {
     teleport,
     god_mode,
     add_money,
+    give_weapon,
     spawn_vehicle,
     set_world_time,
 };
@@ -327,6 +418,7 @@ enum item_index : size_t {
     idx_teleport,
     idx_god,
     idx_money,
+    idx_weapon,
     idx_spawn,
     idx_time,
     idx_count,
@@ -336,6 +428,7 @@ constexpr std::array<menu_item, idx_count> items = {{
     {"Teleport to waypoint", action::teleport, false},
     {"God mode", action::god_mode, false},
     {"Add money", action::add_money, true},
+    {"Give weapon", action::give_weapon, true},
     {"Spawn vehicle", action::spawn_vehicle, true},
     {"Set time", action::set_world_time, true},
 }};
@@ -490,6 +583,7 @@ int guarded_collect_money(uintptr_t ped, uint32_t currency, money_scan* scan) {
 // ---------------------------------------------------------------------------
 
 bool bind_vehicles();
+bool bind_weapons();
 bool bind_god_mode();
 
 bool validate_signatures() {
@@ -529,6 +623,7 @@ void try_bind(float delta) {
         image_supported = true;
         god_mode_bound = bind_god_mode();
         vehicles_bound = vehicle_spawn_enabled && bind_vehicles();
+        weapons_bound = bind_weapons();
         money_bound = validate_signatures();
         if (money_bound) {
             log_line("Cheat Menu: wallet bindings validated (base %p)", reinterpret_cast<void*>(image_base));
@@ -792,11 +887,355 @@ int perform_spawn(uint32_t model_id) {
     return result;
 }
 
-// Instant spawns: the request made from the menu runs on the very next frame, on the title thread.
+uint8_t __fastcall loadout_gate_detour(uintptr_t owner) {
+    const uint8_t allowed = original_loadout_gate(owner);
+    return allowed || giving_weapon ? 1 : 0;
+}
+
+uintptr_t __fastcall loadout_lookup_detour(uint32_t id) {
+    if (id == weapon_loadout_id && giving_weapon) {
+        return reinterpret_cast<uintptr_t>(&weapon_give.id);
+    }
+    return original_loadout_lookup(id);
+}
+
+bool guarded_give_loadout(uintptr_t entity) {
+    __try {
+        empty_callbacks callbacks{};
+        uint32_t out = 0;
+        giving_weapon = true;
+        title_function<give_loadout_fn>(give_loadout_rva)(&out, entity, weapon_loadout_id, weapon_give_reason, 0, 0,
+            callbacks.big, callbacks.first, callbacks.second);
+        giving_weapon = false;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        giving_weapon = false;
+        return false;
+    }
+}
+
+// Title thread. Builds the one-entry loadout for the requested weapon and gives it to the player.
+int perform_weapon_give(uint32_t index) {
+    uintptr_t entity = 0;
+    if (!host_api->read_memory(image_base + local_player_info_rva, &entity, sizeof(entity)) || !entity) {
+        return 3;
+    }
+    std::memset(&weapon_give, 0, sizeof(weapon_give));
+    *reinterpret_cast<uintptr_t*>(weapon_give.entry) = image_base + loadout_item_entry_vtable_rva;
+    *reinterpret_cast<uint32_t*>(weapon_give.entry + 0x1C) = weapon_catalog[index].preset;
+    // +0x24: ammunition given with the weapon (0x141669750 returns it unless flag 0x4 of +0x28 asks
+    // for the weapon's default); the title's own NPC entries carry e.g. 72 for a pistol.
+    *reinterpret_cast<uint32_t*>(weapon_give.entry + 0x24) = weapon_ammo;
+    weapon_give.entries[0] = reinterpret_cast<uintptr_t>(weapon_give.entry);
+    weapon_give.id = weapon_loadout_id;
+    weapon_give.entry_list = reinterpret_cast<uintptr_t>(weapon_give.entries);
+    weapon_give.entry_count = 1;
+    return guarded_give_loadout(entity) ? 1 : 2;
+}
+
+// Instant spawns and gives: the request made from the menu runs on the very next frame, on the
+// title thread.
 void __fastcall frame_tick_detour() {
     original_frame_tick();
     if (spawn_pending.exchange(false, std::memory_order_acq_rel)) {
         spawn_result.store(perform_spawn(spawn_model_id.load(std::memory_order_acquire)), std::memory_order_release);
+    }
+    if (const uint32_t request = weapon_request.exchange(0, std::memory_order_acq_rel); request != 0) {
+        weapon_result_index.store(request - 1, std::memory_order_relaxed);
+        weapon_result.store(perform_weapon_give(request - 1), std::memory_order_release);
+    }
+}
+
+bool bind_weapons() {
+    for (const auto& signature : weapon_signatures) {
+        std::array<uint8_t, 12> actual{};
+        if (!host_api->read_memory(image_base + signature.rva, actual.data(), actual.size()) ||
+            actual != signature.bytes) {
+            log_line("Cheat Menu: weapon signature mismatch at RVA %08llX", static_cast<unsigned long long>(signature.rva));
+            return false;
+        }
+    }
+    if (!host_api->install_hook(reinterpret_cast<void*>(image_base + loadout_gate_rva),
+            reinterpret_cast<void*>(&loadout_gate_detour), reinterpret_cast<void**>(&original_loadout_gate)) ||
+        !host_api->install_hook(reinterpret_cast<void*>(image_base + loadout_lookup_rva),
+            reinterpret_cast<void*>(&loadout_lookup_detour), reinterpret_cast<void**>(&original_loadout_lookup))) {
+        log_line("Cheat Menu: weapon hooks could not be installed");
+        return false;
+    }
+    if (!original_frame_tick &&
+        !host_api->install_hook(reinterpret_cast<void*>(image_base + frame_tick_rva),
+            reinterpret_cast<void*>(&frame_tick_detour), reinterpret_cast<void**>(&original_frame_tick))) {
+        log_line("Cheat Menu: frame tick hook could not be installed");
+        return false;
+    }
+    log_line("Cheat Menu: weapon give ready; the weapon list is read once in game");
+    return true;
+}
+
+int guarded_text_find(uint32_t hash, uintptr_t* value) {
+    __try {
+        uint64_t context = 0; // invalid: the title substitutes its current one
+        *value = title_function<text_find_fn>(text_find_rva)(&context, hash, nullptr);
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 1;
+    }
+}
+
+// The title's display text for a label hash, in the game's language. False when it has none.
+bool game_text(uint32_t hash, char* out, size_t size) {
+    uintptr_t value = 0;
+    if (guarded_text_find(hash, &value) != 0 || !value) {
+        return false;
+    }
+    uintptr_t vtable = 0;
+    uintptr_t text = 0;
+    if (!host_api->read_memory(value, &vtable, sizeof(vtable))) {
+        return false;
+    }
+    if (vtable == image_base + text_value_vtable_rva) {
+        host_api->read_memory(value + 0x08, &text, sizeof(text));
+    } else if (vtable == image_base + text_forms_vtable_rva) {
+        uintptr_t forms = 0;
+        if (host_api->read_memory(value + 0x10, &forms, sizeof(forms)) && forms) {
+            host_api->read_memory(forms, &text, sizeof(text));
+        }
+    }
+    if (!text) {
+        return false;
+    }
+    size_t length = 0;
+    while (length + 1 < size) {
+        char c = 0;
+        if (!host_api->read_memory(text + length, &c, 1) || c == '\0') {
+            break;
+        }
+        out[length++] = c;
+    }
+    out[length] = '\0';
+    return length > 0;
+}
+
+int find_found_weapon(const std::array<catalog_weapon, 192>& list, size_t count, uint32_t type) {
+    for (size_t i = 0; i < count; ++i) {
+        if (list[i].type == type) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+// How many weapon types a preset mentions (its own counts once). The plainest preset of a weapon,
+// with no extra weapon attached, is the one given.
+size_t preset_weapon_mentions(uintptr_t preset, const std::array<catalog_weapon, 192>& list, size_t count) {
+    std::array<uint32_t, 0x20> head{};
+    std::array<uint32_t, 0x40> sub{};
+    if (!host_api->read_memory(preset, head.data(), sizeof(head))) {
+        return SIZE_MAX;
+    }
+    uintptr_t sub_address = 0;
+    std::memcpy(&sub_address, &head[4], sizeof(sub_address)); // +0x10
+    if (sub_address) {
+        host_api->read_memory(sub_address, sub.data(), sizeof(sub));
+    }
+    size_t mentions = 0;
+    for (const uint32_t value : head) {
+        mentions += find_found_weapon(list, count, value) >= 0 ? 1 : 0;
+    }
+    for (const uint32_t value : sub) {
+        mentions += find_found_weapon(list, count, value) >= 0 ? 1 : 0;
+    }
+    return mentions;
+}
+
+bool build_weapon_catalog() {
+    uintptr_t database = 0;
+    uintptr_t entries = 0;
+    uint16_t entry_count = 0;
+    if (!host_api->read_memory(image_base + item_database_rva, &database, sizeof(database)) || !database ||
+        !host_api->read_memory(database + 0x58, &entries, sizeof(entries)) || !entries ||
+        !host_api->read_memory(database + 0x60, &entry_count, sizeof(entry_count)) || !entry_count) {
+        return false; // not in game yet
+    }
+    // 1. Every item of the weapon kind, placeholders left out.
+    static std::array<catalog_weapon, 192> found{};
+    size_t found_count = 0;
+    std::array<uint8_t, item_entry_size * 64> chunk{};
+    for (size_t first = 0; first < entry_count; first += 64) {
+        const size_t batch = (std::min)(static_cast<size_t>(64), entry_count - first);
+        if (!host_api->read_memory(entries + first * item_entry_size, chunk.data(), batch * item_entry_size)) {
+            return false;
+        }
+        for (size_t i = 0; i < batch && found_count < found.size(); ++i) {
+            uint32_t type = 0;
+            uint32_t kind = 0;
+            std::memcpy(&type, &chunk[i * item_entry_size + 0x10], sizeof(type));
+            std::memcpy(&kind, &chunk[i * item_entry_size + 0x18], sizeof(kind));
+            if (kind == weapon_item_kind &&
+                std::find(placeholder_weapon_types.begin(), placeholder_weapon_types.end(), type) ==
+                    placeholder_weapon_types.end()) {
+                found[found_count++] = {type, 0, {}};
+            }
+        }
+    }
+    // 2. The plainest preset of each weapon.
+    uintptr_t table = 0;
+    uintptr_t heap = 0;
+    uint32_t preset_count = 0;
+    uintptr_t offsets = 0;
+    if (!host_api->read_memory(image_base + item_preset_table_rva, &table, sizeof(table)) || !table ||
+        !host_api->read_memory(image_base + metadata_heap_rva, &heap, sizeof(heap)) || !heap ||
+        !host_api->read_memory(table + 0x14, &preset_count, sizeof(preset_count)) ||
+        !host_api->read_memory(table + 0x18, &offsets, sizeof(offsets)) || !offsets) {
+        return false;
+    }
+    static std::array<size_t, 192> best{};
+    best.fill(SIZE_MAX);
+    for (uint32_t i = 0; i < preset_count; ++i) {
+        uint32_t offset = 0;
+        uintptr_t descriptor = 0;
+        uint32_t type = 0;
+        uint32_t hash = 0;
+        if (!host_api->read_memory(offsets + 4ULL * i, &offset, sizeof(offset)) || !offset ||
+            !host_api->read_memory(heap + offset + 0x28, &descriptor, sizeof(descriptor)) || !descriptor ||
+            !host_api->read_memory(descriptor + 0x20, &type, sizeof(type)) ||
+            !host_api->read_memory(heap + offset + 0x20, &hash, sizeof(hash))) {
+            continue;
+        }
+        const int index = find_found_weapon(found, found_count, type);
+        if (index < 0) {
+            continue;
+        }
+        const size_t mentions = preset_weapon_mentions(heap + offset, found, found_count);
+        if (mentions < best[static_cast<size_t>(index)]) {
+            best[static_cast<size_t>(index)] = mentions;
+            found[static_cast<size_t>(index)].preset = hash;
+        }
+    }
+    // 3. Names in the game's language; weapons without a preset cannot be given.
+    size_t count = 0;
+    for (size_t i = 0; i < found_count; ++i) {
+        if (!found[i].preset) {
+            continue;
+        }
+        catalog_weapon& weapon = weapon_catalog[count++];
+        weapon = found[i];
+        if (!game_text(weapon.type, weapon.name, sizeof(weapon.name))) {
+            std::snprintf(weapon.name, sizeof(weapon.name), "Weapon %08X", weapon.type);
+        }
+    }
+    std::sort(weapon_catalog.begin(), weapon_catalog.begin() + static_cast<ptrdiff_t>(count),
+        [](const catalog_weapon& a, const catalog_weapon& b) { return _stricmp(a.name, b.name) < 0; });
+    weapon_count = count;
+    selected_weapon = 0;
+    log_line("Cheat Menu: %zu weapons read from the game (%zu of the weapon kind)", count, found_count);
+    return count != 0;
+}
+
+void request_weapon() {
+    if (!weapons_bound) {
+        set_status(tone::bad, "Weapons locked: loadout code does not match build 6AF783D4");
+        return;
+    }
+    if (!weapon_count) {
+        set_status(tone::info, "The weapon list loads once you are in game");
+        return;
+    }
+    weapon_result.store(0, std::memory_order_release);
+    weapon_request.store(static_cast<uint32_t>(selected_weapon) + 1, std::memory_order_release);
+    set_status(tone::info, "Giving %s...", weapon_catalog[selected_weapon].name);
+}
+
+// The player's equipment (weapon component, ped component slot 0x4B; lookup 0x144F3A1D0): at
+// +0x1410, +0x78 entry pointers and +0x88 an 18-byte map slot -> entry index (0xFF empty); each
+// entry's +0x28 is the item type. The title carries 2 weapons per category (handguns, long guns);
+// a weapon given beyond that lands in the inventory without being equipped.
+constexpr uintptr_t component_count_rva = 0x0ABBEECC;
+constexpr uintptr_t component_index_rva = 0x0ABBEED8;
+constexpr uintptr_t component_arrays_rva = 0x0ABBEEE8;
+constexpr uint32_t weapon_component_slot = 0x4B;
+
+// 1 equipped, 0 not equipped, -1 unknown.
+int weapon_equipped(uint32_t type) {
+    uintptr_t info = 0;
+    uint32_t handle = 0;
+    uint32_t per = 0;
+    uintptr_t table = 0;
+    uintptr_t arrays = 0;
+    if (!host_api->read_memory(image_base + local_player_info_rva, &info, sizeof(info)) || !info ||
+        !host_api->read_memory(info + player_ped_handle_offset, &handle, sizeof(handle)) ||
+        !host_api->read_memory(image_base + component_count_rva, &per, sizeof(per)) ||
+        !host_api->read_memory(image_base + component_index_rva, &table, sizeof(table)) ||
+        !host_api->read_memory(image_base + component_arrays_rva, &arrays, sizeof(arrays))) {
+        return -1;
+    }
+    uint16_t index = 0xFFFF;
+    uintptr_t base = 0;
+    uintptr_t stride = 0;
+    if (!host_api->read_memory(table + 2ULL * ((handle & 0x1FFFF) * per + weapon_component_slot), &index, sizeof(index)) ||
+        index == 0xFFFF ||
+        !host_api->read_memory(arrays + 0x10ULL * weapon_component_slot, &base, sizeof(base)) ||
+        !host_api->read_memory(arrays + 0x10ULL * weapon_component_slot + 8, &stride, sizeof(stride))) {
+        return -1;
+    }
+    const uintptr_t equipment = base + index * stride + 0x1410;
+    std::array<uint8_t, 18> slots{};
+    uintptr_t entries = 0;
+    if (!host_api->read_memory(equipment + 0x88, slots.data(), slots.size()) ||
+        !host_api->read_memory(equipment + 0x78, &entries, sizeof(entries))) {
+        return -1;
+    }
+    for (const uint8_t slot : slots) {
+        uintptr_t entry = 0;
+        uint32_t entry_type = 0;
+        if (slot != 0xFF && host_api->read_memory(entries + 8ULL * slot, &entry, sizeof(entry)) && entry &&
+            host_api->read_memory(entry + 0x28, &entry_type, sizeof(entry_type)) && entry_type == type) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+float weapon_check_timer = 0.0f; // > 0: waiting to see the last given weapon equipped
+uint32_t weapon_check_index = 0;
+
+void update_weapon_check(float delta) {
+    if (weapon_check_timer <= 0.0f) {
+        return;
+    }
+    if (!weapon_count) {
+        weapon_check_timer = 0.0f;
+        return;
+    }
+    const catalog_weapon& weapon = weapon_catalog[weapon_check_index % weapon_count];
+    const int equipped = weapon_equipped(weapon.type);
+    weapon_check_timer -= delta;
+    if (equipped == 1) {
+        weapon_check_timer = 0.0f;
+        set_status(tone::good, "%s given and equipped, with ammunition", weapon.name);
+    } else if (weapon_check_timer <= 0.0f) {
+        set_status(equipped == 0 ? tone::bad : tone::info,
+            equipped == 0 ? "%s is in your inventory but not equipped: 2 per category, drop one and give it again"
+                          : "%s given", weapon.name);
+    }
+}
+
+void report_weapon_result() {
+    const int result = weapon_result.exchange(0, std::memory_order_acq_rel);
+    if (result == 0) {
+        return;
+    }
+    const uint32_t index = weapon_result_index.load(std::memory_order_relaxed) % weapon_count;
+    const char* name = weapon_catalog[index].name;
+    if (result == 1) {
+        weapon_check_index = index;
+        weapon_check_timer = 2.0f; // the title equips through a deferred transaction
+        set_status(tone::info, "%s given, equipping...", name);
+    } else if (result == 3) {
+        set_status(tone::bad, "No local player yet");
+    } else {
+        weapons_bound = false;
+        set_status(tone::bad, "Giving %s faulted; weapons disabled (see gta6-mod-sdk.log)", name);
     }
 }
 
@@ -1299,6 +1738,14 @@ void adjust_selected(int direction, bool large_step) {
         money_amount = std::clamp(money_amount + direction * step, money_step_small, money_amount_max);
         break;
     }
+    case idx_weapon: {
+        if (!weapon_count) {
+            break;
+        }
+        const size_t step = (std::min)(large_step ? static_cast<size_t>(10) : static_cast<size_t>(1), weapon_count);
+        selected_weapon = (selected_weapon + weapon_count + (direction > 0 ? step : weapon_count - step)) % weapon_count;
+        break;
+    }
     case idx_spawn:
         if (loaded_model_count) {
             selected_model = (selected_model + loaded_model_count + (direction > 0 ? 1 : loaded_model_count - 1)) %
@@ -1321,6 +1768,9 @@ void invoke_selected() {
         break;
     case action::add_money:
         add_money();
+        break;
+    case action::give_weapon:
+        request_weapon();
         break;
     case action::spawn_vehicle:
         request_spawn();
@@ -1389,6 +1839,16 @@ void format_row(size_t index, char* label, size_t label_size, char* value, size_
         }
         break;
     }
+    case idx_weapon:
+        if (!weapons_bound) {
+            std::snprintf(value, value_size, "LOCKED");
+        } else if (!weapon_count) {
+            std::snprintf(value, value_size, "loading...");
+        } else {
+            std::snprintf(value, value_size, "<  %s  (%zu/%zu)  >", weapon_catalog[selected_weapon].name,
+                selected_weapon + 1, weapon_count);
+        }
+        break;
     case idx_spawn:
         if (!vehicles_bound) {
             std::snprintf(value, value_size, "LOCKED");
@@ -1435,7 +1895,7 @@ bool frame_has_rect(const victory_mod_frame* frame) {
 
 void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
     host_api = host;
-    host_api->log(VICTORY_MOD_LOG_INFO, "Cheat Menu 0.9.2 loaded; press F5 to toggle");
+    host_api->log(VICTORY_MOD_LOG_INFO, "Cheat Menu 0.11.0 loaded; press F5 to toggle");
 }
 
 void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
@@ -1443,6 +1903,15 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
     try_bind(delta);
     status_age += delta;
     report_spawn_result();
+    report_weapon_result();
+    update_weapon_check(delta);
+    if (weapons_bound && !weapon_count) {
+        weapon_catalog_timer -= delta;
+        if (weapon_catalog_timer <= 0.0f) {
+            weapon_catalog_timer = 2.0f; // until the item database is there (in game)
+            build_weapon_catalog();
+        }
+    }
 
     if (!frame_has_input(frame)) {
         draw_text(frame, 24.0f, 24.0f, 20.0f, 0xFF7A7AFF, "Cheat Menu requires the extended input ABI");
@@ -1593,7 +2062,7 @@ const victory_mod_descriptor descriptor = {
     sizeof(victory_mod_descriptor),
     VICTORY_MOD_SDK_ABI_VERSION,
     "Cheat Menu",
-    "0.9.2",
+    "0.11.0",
     on_load,
     on_frame,
     on_unload,
