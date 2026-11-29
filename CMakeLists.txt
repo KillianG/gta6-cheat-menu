@@ -14,7 +14,7 @@ include(FetchContent)
 FetchContent_Declare(
     gta6_mod_sdk
     GIT_REPOSITORY https://github.com/KillianG/gta6-mod-sdk.git
-    GIT_TAG ae4b161cbe523f77c298b5351d36e332b192631b
+    GIT_TAG 8a48cccb93716d5a44d6cf9c430669440eb9c41d
     # No CMakeLists.txt in this folder, so FetchContent_MakeAvailable only downloads the SDK.
     SOURCE_SUBDIR include
 )

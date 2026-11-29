@@ -37,12 +37,8 @@ else: the DLLs link the C++ runtime statically.
        CheatMenuMod.dll        the menu; the host loads it
    ```
 
-3. Start the game with frame generation off, otherwise the menu may not show (see
-   [limitations](#known-limitations)). From the game folder:
-
-   ```powershell
-   .\victory.exe play .\game_scarlett_master.exe --no-framegen-ready --set "VICTORY_FRAMEGEN=0" --set "VICTORY_FSR_FRAMEGEN=0" --set "VICTORY_FRAMEGEN_X=0"
-   ```
+3. Turn frame generation off in VIctory, otherwise the menu may not show (see
+   [limitations](#known-limitations)).
 
 The log is `%LOCALAPPDATA%\victory\mods\gta6-mod-sdk\gta6-mod-sdk.log`. Attach it when you
 report a problem.
@@ -56,8 +52,7 @@ Requirements: Windows x64, Visual Studio 2022 (C++ workload), CMake 3.24+, Git.
 
 1. Install the SDK host, either from the release zip (`gta6-mod-sdk.dll` only) or by building
    [gta6-mod-sdk](https://github.com/KillianG/gta6-mod-sdk#quick-start).
-2. Clone this repo into the game folder, next to `victory.exe` and `game_scarlett_master.exe`,
-   and build it. The build installs `CheatMenuMod.dll` into the mods folder:
+2. Clone this repo and build it. The build installs `CheatMenuMod.dll` into the mods folder:
 
    ```powershell
    git clone https://github.com/KillianG/gta6-cheat-menu.git
@@ -68,16 +63,7 @@ Requirements: Windows x64, Visual Studio 2022 (C++ workload), CMake 3.24+, Git.
    `-DFETCHCONTENT_SOURCE_DIR_GTA6_MOD_SDK=<path>` when you configure. To build without
    installing, add `-DGTA6_MOD_SDK_DEPLOY=OFF`.
 
-3. Start the game with frame generation off:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\gta6-cheat-menu\launch.ps1
-   ```
-
-   After a VIctory or GPU driver update, add **`-Preload`** once. It builds every shader before
-   the game starts, so the game doesn't stutter.
-
-While the game runs, rebuild and press **F9** in game to hot reload the menu.
+To hot reload the menu, rebuild it while it is loaded and press **F9** in game.
 
 ## How it works
 
@@ -87,8 +73,8 @@ waypoint, wallet, world clock, ped damage pipeline) are written up in the SDK's
 
 ## Known limitations
 
-- **Frame generation:** its proxy swap chain hides the back buffer the overlay draws into. The
-  menu still runs with frame generation on, but you may not see it. DLSS upscaling works either
+- **Frame generation:** its proxy swap chain hides the back buffer the overlay draws into, so
+  turn it off. The menu still runs with frame generation on, but you may not see it. DLSS upscaling works either
   way.
 - Only one title build is recognized (see above).
 
