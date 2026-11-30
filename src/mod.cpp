@@ -166,7 +166,7 @@ constexpr uintptr_t weapon_plain_total_offset = 0x31A;
 constexpr uintptr_t weapon_records_offset = 0x328;
 constexpr uintptr_t weapon_record_count_offset = 0x330;
 constexpr uintptr_t weapon_current_record_offset = 0x338;
-constexpr uintptr_t weapon_owner_offset = 0x340;
+constexpr uintptr_t weapon_store_offset = 0x348;
 constexpr uintptr_t ammo_store_vtable_rva = 0x06396DB0;
 constexpr size_t weapon_record_size = 20;
 constexpr uintptr_t record_clip_offset = 0x0C;
@@ -514,40 +514,9 @@ int32_t wanted_last_logged = -2;
 std::atomic<bool> unlimited_ammo{false};
 std::atomic<uint32_t> ammo_held{0};      // writes that would have lowered one of the player's counts
 std::atomic<uint32_t> ammo_seen{0};      // setter calls seen while on (any weapon)
-std::atomic<uintptr_t> last_other_owner{0};
-// Diagnostics: the first weapons whose owner did not match the player, with where in the weapon
-// object the player's entity, ped or handle does appear. Filled on the title thread, logged by the menu.
-struct ammo_hit {
-    uint16_t via; // 0xFFFF in the weapon, 0xFFFE in its world object, else the object offset of the pointer followed
-    uint16_t at;
-    uint8_t kind; // 1 entity pointer, 2 ped pointer, 3 handle
-};
-struct ammo_stranger {
-    uintptr_t weapon;
-    uintptr_t owner;
-    uint32_t owner_handle;
-    uint32_t hit_count;
-    bool mine;
-    uintptr_t holder;
-    uintptr_t player_ped;
-    ammo_hit hits[10];
-};
-std::array<ammo_stranger, 12> ammo_strangers{};
-std::atomic<uint32_t> ammo_stranger_count{0};
-uint32_t ammo_strangers_logged = 0;
-// Verdicts per weapon, thrown away every two seconds so a weapon that changes hands is seen again.
-struct ammo_verdict {
-    uintptr_t weapon;
-    uintptr_t owner;
-    uint32_t generation;
-    bool mine;
-};
-std::array<ammo_verdict, 32> ammo_verdicts{};
-std::atomic<uint32_t> ammo_verdict_next{0};
-std::atomic<uint32_t> ammo_generation{1};
-float ammo_generation_timer = 0.0f;
+// The player's ped, kept by the menu thread for the hooks on the title thread.
 std::atomic<uintptr_t> cached_player_ped{0};
-float ammo_diag_timer = 0.0f;
+float ammo_ped_timer = 0.0f;
 using weapon_set_fn = uintptr_t(__fastcall*)(uintptr_t weapon, int32_t value, int32_t record);
 weapon_set_fn original_weapon_set_clip = nullptr;
 weapon_set_fn original_weapon_set_total = nullptr;
@@ -1763,104 +1732,30 @@ bool weapon_count_now(uintptr_t weapon, int32_t record, bool total, int32_t* out
     return true;
 }
 
-bool is_local_player(uintptr_t entity);
-
-// Looks for the player's entity pointer, ped pointer or handle in a block. Faults end the block.
-void ammo_scan_block(uintptr_t base, uint32_t size, uint16_t via, uintptr_t player, uintptr_t ped,
-    uint32_t handle, ammo_stranger& entry) {
-    __try {
-        for (uint32_t at = 0; at < size && entry.hit_count < 10; at += 4) {
-            const uint32_t word = *reinterpret_cast<const uint32_t*>(base + at);
-            if (handle && word == handle) {
-                entry.hits[entry.hit_count++] = {via, static_cast<uint16_t>(at), 3};
-            }
-            if ((at & 7) == 0) {
-                const uintptr_t pointer = *reinterpret_cast<const uintptr_t*>(base + at) & ~uintptr_t{0xF};
-                if (player && pointer == player) {
-                    entry.hits[entry.hit_count++] = {via, static_cast<uint16_t>(at), 1};
-                } else if (ped && pointer == ped) {
-                    entry.hits[entry.hit_count++] = {via, static_cast<uint16_t>(at), 2};
-                }
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
-}
-
-// Title thread, inside the caller's __try. The weapon's +0x340 is its own world object (handle kind
-// 4), not the ped holding it, so the player is looked for in that object and in what it points to.
-bool weapon_is_players(uintptr_t weapon, uintptr_t owner) {
-    const uint32_t generation = ammo_generation.load(std::memory_order_relaxed);
-    for (const ammo_verdict& verdict : ammo_verdicts) {
-        if (verdict.weapon == weapon && verdict.owner == owner && verdict.generation == generation) {
-            return verdict.mine;
-        }
-    }
+// Title thread, inside the caller's __try. The setters report every change to the weapon's ammo
+// store at +0x348 (vtable 0x06396DB0). The store is a part, at +0x10, of an object whose +0x08 is
+// the holder: the same ped object the wallet walks (the store's own handlers read it as
+// [store - 8]). Weapons nobody's inventory backs have no store. The weapon's +0x340 is no help: it
+// is the weapon's own world object, not the ped holding it.
+bool weapon_is_players(uintptr_t weapon) {
     const uintptr_t player = *reinterpret_cast<const uintptr_t*>(image_base + local_player_info_rva);
-    if (!player) {
+    const uintptr_t store = *reinterpret_cast<const uintptr_t*>(weapon + weapon_store_offset);
+    if (!player || !store || *reinterpret_cast<const uintptr_t*>(store) != image_base + ammo_store_vtable_rva) {
         return false;
     }
-    const uint32_t handle = *reinterpret_cast<const uint32_t*>(player + player_ped_handle_offset);
-    const uintptr_t ped = cached_player_ped.load(std::memory_order_relaxed);
-    ammo_stranger entry{};
-    entry.weapon = weapon;
-    entry.owner = owner;
-    // The setters report every change to the ammo store at +0x348 (vtable 0x06396DB0). The store is a
-    // part, at +0x10, of an object whose +0x08 is the holder: the same ped object the wallet walks
-    // (the store's handlers read it as [store - 8]). Weapons nobody's inventory backs have no store.
-    const uintptr_t store = *reinterpret_cast<const uintptr_t*>(weapon + 0x348);
-    entry.owner = store;
-    uintptr_t holder = 0;
-    if (store && *reinterpret_cast<const uintptr_t*>(store) == image_base + ammo_store_vtable_rva) {
-        holder = *reinterpret_cast<const uintptr_t*>(store - 8);
-    }
-    entry.holder = holder;
-    entry.player_ped = ped;
-    (void)handle;
-    entry.mine = holder && (holder == ped || holder == player);
-    ammo_verdict& slot = ammo_verdicts[ammo_verdict_next.fetch_add(1, std::memory_order_relaxed) % ammo_verdicts.size()];
-    slot.generation = 0;
-    slot.weapon = weapon;
-    slot.owner = owner;
-    slot.mine = entry.mine;
-    slot.generation = generation;
-
-    const uint32_t count = ammo_stranger_count.load(std::memory_order_relaxed);
-    if (count < ammo_strangers.size() && (entry.mine || count < 6)) {
-        bool known = false;
-        for (uint32_t i = 0; i < count; ++i) {
-            known = known || (ammo_strangers[i].weapon == weapon && ammo_strangers[i].mine == entry.mine);
-        }
-        if (!known) {
-            ammo_strangers[count] = entry;
-            ammo_stranger_count.store(count + 1, std::memory_order_release);
-        }
-    }
-    return entry.mine;
+    const uintptr_t holder = *reinterpret_cast<const uintptr_t*>(store - 8);
+    return holder && (holder == cached_player_ped.load(std::memory_order_relaxed) || holder == player);
 }
 
-// Menu thread: keeps the player's ped for the note above and writes new notes to the log.
-void update_ammo_diagnostics(float delta) {
+// Menu thread: keeps the player's ped for the check above.
+void update_ammo(float delta) {
     if (!unlimited_ammo.load(std::memory_order_relaxed)) {
         return;
     }
-    ammo_diag_timer -= delta;
-    if (ammo_diag_timer <= 0.0f) {
-        ammo_diag_timer = 1.0f;
+    ammo_ped_timer -= delta;
+    if (ammo_ped_timer <= 0.0f) {
+        ammo_ped_timer = 1.0f;
         cached_player_ped.store(local_player_ped(), std::memory_order_relaxed);
-    }
-    ammo_generation_timer -= delta;
-    if (ammo_generation_timer <= 0.0f) {
-        ammo_generation_timer = 2.0f;
-        ammo_generation.fetch_add(1, std::memory_order_relaxed);
-    }
-    const uint32_t count = ammo_stranger_count.load(std::memory_order_acquire);
-    for (; ammo_strangers_logged < count; ++ammo_strangers_logged) {
-        const ammo_stranger& entry = ammo_strangers[ammo_strangers_logged];
-        log_line("Cheat Menu: ammo weapon %p store %p holder %p (your ped %p): %s",
-            reinterpret_cast<void*>(entry.weapon), reinterpret_cast<void*>(entry.owner),
-            reinterpret_cast<void*>(entry.holder), reinterpret_cast<void*>(entry.player_ped),
-            entry.mine ? "YOURS" : "other");
     }
 }
 
@@ -1872,9 +1767,7 @@ int32_t held_ammo(uintptr_t weapon, int32_t value, int32_t record, bool total) {
     }
     ammo_seen.fetch_add(1, std::memory_order_relaxed);
     __try {
-        const uintptr_t owner = *reinterpret_cast<const uintptr_t*>(weapon + weapon_owner_offset);
-        if (!is_local_player(owner) && !weapon_is_players(weapon, owner)) {
-            last_other_owner.store(owner, std::memory_order_relaxed);
+        if (!weapon_is_players(weapon)) {
             return value;
         }
         int32_t now = 0;
@@ -2390,15 +2283,7 @@ void toggle_unlimited_ammo() {
     if (on) {
         ammo_held.store(0, std::memory_order_relaxed);
         ammo_seen.store(0, std::memory_order_relaxed);
-        last_other_owner.store(0, std::memory_order_relaxed);
-        ammo_stranger_count.store(0, std::memory_order_release);
-        ammo_strangers_logged = 0;
-        ammo_diag_timer = 0.0f;
-    } else {
-        // Diagnostics: if nothing was held while firing, the owner match is what to look at.
-        log_line("Cheat Menu: unlimited ammo off; held %u of %u ammo writes; last other owner %p",
-            ammo_held.load(std::memory_order_relaxed), ammo_seen.load(std::memory_order_relaxed),
-            reinterpret_cast<void*>(last_other_owner.load(std::memory_order_relaxed)));
+        ammo_ped_timer = 0.0f;
     }
     unlimited_ammo.store(on, std::memory_order_relaxed);
     set_status(tone::good, on ? "Unlimited ammo ON: your own weapons stop counting down" : "Unlimited ammo OFF");
@@ -2847,7 +2732,7 @@ void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
 void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
     const float delta = frame->delta_seconds;
     try_bind(delta);
-    update_ammo_diagnostics(delta);
+    update_ammo(delta);
     update_wanted();
     log_wanted_changes();
     log_chase_notes();
