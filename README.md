@@ -12,6 +12,8 @@ mods into the game and draws their overlay.
 | Feature | Status |
 |---|---|
 | God mode (player) | ✅ Blocks the ped damage event for the local player: bullets, falls, explosions, vehicles. The row shows `blocked/seen` hit counters |
+| Unlimited ammo (player) | ✅ Your own weapons stop counting down, clip and reserve. Other peds are not affected, so police still run through their ammunition and reload. The row shows `held/seen` counters |
+| Wanted | 🚧 One row with three settings, see [below](#the-wanted-row). It works with known gaps |
 | Teleport to waypoint | ✅ Works across the whole map; the title streams the destination in |
 | Add money | ✅ Cash goes up at once; the HUD shows it on the next purchase |
 | Set time of day | ✅ |
@@ -20,7 +22,34 @@ mods into the game and draws their overlay.
 | God mode (vehicle) | 🚧 Research in progress |
 
 In game, press **F5** to open the menu. Arrow keys move and change values (**Shift** for x100,
-x10 on the weapon list), **Enter** runs the selected row.
+x10 on the weapon list), **Enter** runs the selected row. A line under the rows describes the
+selected one.
+
+### The Wanted row
+
+Left/Right step through three settings; Enter steps forward and wraps. Only one is active at a
+time.
+
+| Setting | What it does |
+|---|---|
+| Normal | The game as it is |
+| Hide Clothes and Face | Police who see you still give you stars, and the count can climb. They can report your gun over the radio. They never learn your face or clothes |
+| Never wanted | Your crimes are not filed, so nothing is reported and nobody comes. A chase that is already running is ended |
+
+Hide Clothes and Face cannot make the police forget what they already know. While they are after
+you, or you stand in a heat zone that recognizes you, it is skipped and the step goes on to Never
+wanted. The Normal setting shows `police on you` when this applies.
+
+Known gaps:
+
+- **Never wanted:** an officer who is watching you commit a crime still gives one blinking star,
+  until that officer is out of action.
+- **Never wanted:** a heat zone you already have is not removed. Ending a chase leaves the game's
+  usual heat zone behind.
+- **Hide Clothes and Face:** the gun is not hidden. Two attempts to clear it failed; they are
+  recorded in a comment in `src/mod.cpp`.
+- **Both:** an officer who sees a drawn weapon still reacts to it. That is the officer's own
+  perception, not the wanted system.
 
 **Weapons and the carry limit.** You carry two weapons plus the one in hand. When those are
 taken, a given weapon goes to your inventory without being equipped, and the menu says so. Drop
@@ -70,7 +99,9 @@ Requirements: Windows x64, Visual Studio 2022 (C++ workload), CMake 3.24+, Git.
    `-DFETCHCONTENT_SOURCE_DIR_GTA6_MOD_SDK=<path>` when you configure. To build without
    installing, add `-DGTA6_MOD_SDK_DEPLOY=OFF`.
 
-To hot reload the menu, rebuild it while it is loaded and press **F9** in game.
+To hot reload the menu, rebuild it while it is loaded and press **F9** in game. The menu then
+shows "Hot reload complete" with its version for a few seconds, or "nothing new to load" when
+the DLL on disk has not changed.
 
 ## How it works
 
@@ -86,6 +117,29 @@ waypoint, wallet, world clock, ped damage pipeline) are written up in the SDK's
 - The player's inventory is normally refused by the loadout gate (`0x1404DD0A0`). The gate is
   forced open for the duration of the menu's own call only.
 - The give runs on the game's update thread. The rounds come from the entry's ammunition count.
+
+**Unlimited ammo** hooks the two routines that set a weapon's clip (`0x140DFA360`) and reserve
+(`0x140DFB290`). A write that would lower the count is turned into the present value, for the
+player's weapons only. A weapon is the player's when its ammo store (`weapon+0x348`) belongs to
+the player's ped: the store is a part of a larger object whose owner sits just before it
+(`[store - 8]`). Weapons with no store are left alone.
+
+**The wanted settings** work on the player's crime state (`0x144F68B80` maps a ped handle to
+it):
+- A wanted score (`+0x5F28`) is turned into a level (`+0x5F2C`) by `0x1409B1440`. The level most
+  of the game reads, at `+0xCC84`, is a copy refreshed every frame by `0x143BB4E00`; writing the
+  copy does nothing lasting.
+- Never wanted drops the player's crimes at two points: where a crime is created
+  (`0x1430170D0`, the crime names its culprit through its virtual call at `+0x2F0`) and where a
+  crime is filed against a crime state (`0x142DC30C0`). Crimes against the police only pass the
+  second.
+- A running chase is an object of its own (pool at `image+0x0A02CEB8`, suspect at `+0x2A78`).
+  Never wanted ends the player's chases with the game's own routine (`0x142F483A0`), then resets
+  the crime state with the game's reset (`0x142DC1550`).
+- An officer having the player in sight raises a separate status (`+0x5F84`, `0x140E4F470`),
+  which Never wanted blocks and clears (`0x1409B1BA0`).
+- Hide Clothes and Face empties the score before it becomes a level and resets the crime state
+  whenever something lands on it. It does not drop crimes or end chases.
 
 ## Known limitations
 

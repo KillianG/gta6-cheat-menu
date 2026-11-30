@@ -152,10 +152,130 @@ constexpr uintptr_t ped_damage_rva = 0x026D4660;
 // is the same object the inner function receives as its entity (both read its handle at +0x9C).
 constexpr uintptr_t ped_damage_event_rva = 0x026D22A0;
 
+// Unlimited ammo. A weapon object keeps its counts in 20-byte records at [weapon+0x328] (u16 count
+// at +0x330, current record index at +0x338): +0x0C the clip, +0x10 the total. Weapons without the
+// record flag (bit 2 of +0x1CB) keep the total as an int16 at +0x31A. The title writes them through
+// two setters, (weapon, value, record index or -1 for the current one). [weapon+0x340] is the
+// owner entity (the title reads its handle at +0x9C, 0x14042CC10), so the hooks below only hold the
+// counts of the local player's weapons: a write that would lower one writes the present value
+// instead, and one that raises it (reload, pickup, a given weapon) goes through unchanged.
+constexpr uintptr_t weapon_set_clip_rva = 0x00DFA360;   // (weapon*, int clip, int record)
+constexpr uintptr_t weapon_set_total_rva = 0x00DFB290;  // (weapon*, int total, int record)
+constexpr uintptr_t weapon_flags_offset = 0x11CB;
+constexpr uintptr_t weapon_plain_total_offset = 0x31A;
+constexpr uintptr_t weapon_records_offset = 0x328;
+constexpr uintptr_t weapon_record_count_offset = 0x330;
+constexpr uintptr_t weapon_current_record_offset = 0x338;
+constexpr uintptr_t weapon_owner_offset = 0x340;
+constexpr uintptr_t ammo_store_vtable_rva = 0x06396DB0;
+constexpr size_t weapon_record_size = 20;
+constexpr uintptr_t record_clip_offset = 0x0C;
+constexpr uintptr_t record_total_offset = 0x10;
+
 struct code_signature {
     uintptr_t rva;
     std::array<uint8_t, 12> bytes;
 };
+
+// Never wanted. 0x04F68B80 maps a ped handle to that ped's crime state (null for anything but a
+// ped). The state keeps a wanted score at +0x5F28; 0x009B1440 turns it into a level of 0 to 6 at
+// +0x5F2C (thresholds from 0x009B1520), keeps the previous level at +0x5F30 and tells the rest of
+// the title when the level changes. 0x03BB4E00 runs every frame for every crime state and copies
+// the level to a public block at +0xCC78 (level at +0xCC84), which is what most of the title reads;
+// writing that copy does nothing lasting. The state's +0x08 is its entity (low four bits are tags).
+constexpr uintptr_t crime_state_rva = 0x04F68B80;       // crime_state* (uint32 ped handle)
+constexpr uintptr_t crime_publish_rva = 0x03BB4E00;     // void (public_block*, crime_state*)
+constexpr uintptr_t crime_set_level_rva = 0x009B1440;   // void (crime_state*, uint32 stamp)
+constexpr uintptr_t crime_entity_offset = 0x08;
+constexpr uintptr_t crime_score_offset = 0x5F28;
+constexpr uintptr_t crime_level_offset = 0x5F2C;
+constexpr uintptr_t crime_stamp_offset = 0x5F34;
+constexpr code_signature crime_state_signature = {
+    crime_state_rva, {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00}};
+constexpr code_signature crime_publish_signature = {
+    crime_publish_rva, {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x8B, 0x82}};
+constexpr code_signature crime_set_level_signature = {
+    crime_set_level_rva, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x8B, 0x89}};
+// The stars on the HUD do not come from the level alone. A crime first attaches a police incident
+// to the state: handles at +0x56F0 and +0x56F4, whose low 17 bits are 0x1FFFF while there is none.
+// A watch of the state showed +0x56F4 set when shots were reported and +0x56F0 five seconds later,
+// when the star appeared, with score and level still 0. 0x02DC1550 is the title's own full reset of
+// a crime state: score, level, the three incident slots, witnesses and timers.
+constexpr uintptr_t crime_reset_rva = 0x02DC1550;       // void (crime_state*)
+constexpr uintptr_t crime_incident_offset = 0x56F0;
+constexpr uintptr_t crime_incident_pending_offset = 0x56F4;
+constexpr code_signature crime_reset_signature = {
+    crime_reset_rva, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x31, 0xFF, 0x31, 0xD2, 0x48, 0x89}};
+using crime_reset_fn = void (*)(uintptr_t state);
+// A chase in progress is an object of its own, the police incident the state's +0x56F0 refers to.
+// The stars and the face, clothes and gun icons on the HUD follow it: with the player's level at 0
+// and every new crime dropped, a chase that had already begun kept its two stars. 0x052FB8A0 turns
+// the reference into the incident. 0x02F483A0 looks like the title's own end of a chase: it leaves
+// unless 0x02F482D0 allows it, then sets the incident's stage (+0xACA4) to 0, clears its flags and
+// marks bit 33 of +0xB240 so it only runs once.
+constexpr uintptr_t incident_from_ref_rva = 0x052FB8A0; // incident* (uint32 reference, bool also ended ones)
+constexpr uintptr_t incident_end_rva = 0x02F483A0;      // void (incident*)
+constexpr uintptr_t incident_stage_offset = 0xACA4;
+constexpr uintptr_t incident_flags_offset = 0xB240;
+constexpr code_signature incident_from_ref_signature = {
+    incident_from_ref_rva, {0x56, 0x48, 0x83, 0xEC, 0x20, 0x81, 0xF9, 0xFF, 0xFF, 0x01, 0x00, 0x74}};
+constexpr code_signature incident_end_signature = {
+    incident_end_rva, {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53}};
+using incident_from_ref_fn = uintptr_t (*)(uint32_t reference, uint8_t also_ended);
+// An incident can chase the player without the player's crime state referring to it: an officer who
+// is attacked opens one on the spot, and with the crime dropped before it reaches the state the
+// state stays clean while the HUD shows the incident's star. So the incidents themselves are
+// walked. Pool at image+0x0A02CEB8: +0x00 items, +0x08 item size, +0x0C capacity, +0x28 one dword
+// per slot, +0x30 the bits a live slot has set. An incident's suspect is the entity handle at
+// +0x2A78, resolved by 0x051AD2B0.
+constexpr uintptr_t incident_pool_rva = 0x0A02CEB8;
+constexpr uintptr_t incident_suspect_offset = 0x2A78;
+constexpr uintptr_t suspect_entity_rva = 0x051AD2B0; // entity* (uint32 handle)
+constexpr code_signature suspect_entity_signature = {
+    suspect_entity_rva, {0x89, 0xCA, 0x81, 0xE2, 0xFF, 0xFF, 0x01, 0x00, 0x81, 0xFA, 0xFF, 0xFF}};
+using suspect_entity_fn = uintptr_t (*)(uint32_t handle);
+// The hollow star with nothing else on the HUD is a third thing again: the pursuit status at
+// +0x5F84 of the crime state, raised to 3 when an officer has the player in sight (the officers are
+// listed from +0x5F90, count at +0x5F8C). A watch showed it go 0 -> 3 with score, level and
+// incident all untouched and no incident naming the player. 0x00E4F470 only ever raises it;
+// 0x009B1BA0 is the title's own way of clearing it.
+constexpr uintptr_t pursuit_status_offset = 0x5F84;
+constexpr uintptr_t pursuit_raise_rva = 0x00E4F470; // void (crime_state*, int status, officer*, bool notify)
+constexpr uintptr_t pursuit_clear_rva = 0x009B1BA0; // void (crime_state*, bool notify)
+constexpr code_signature pursuit_raise_signature = {
+    pursuit_raise_rva, {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81}};
+constexpr code_signature pursuit_clear_signature = {
+    pursuit_clear_rva, {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x18, 0x01, 0x00, 0x00}};
+using pursuit_raise_fn = void (*)(uintptr_t state, int32_t status, uintptr_t officer, uint8_t notify);
+using pursuit_clear_fn = void (*)(uintptr_t state, uint8_t notify);
+using incident_end_fn = void (*)(uintptr_t incident);
+// 0x030170D0 is where a crime comes into being: (crime definition, the entity that committed it,
+// two ints, two pointers and a byte on the stack). A trace of the player's crime queues put it at
+// the top of the chain that runs when shots are fired; eleven places in the title call it. Leaving
+// it early for the local player means no crime event, so no witnesses, report or police response.
+constexpr uintptr_t crime_commit_rva = 0x030170D0;
+constexpr code_signature crime_commit_signature = {
+    crime_commit_rva, {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53}};
+using crime_commit_fn = uintptr_t (*)(uintptr_t crime, uintptr_t culprit, uint32_t a3, uint32_t a4,
+    uintptr_t a5, uintptr_t a6, uint8_t a7);
+// 0x01DD72B0 hands a finished crime event to the crime state of whoever committed it and ends by
+// jumping to 0x02DC30C0 (state, event, witness), which files the crime in that state's queue.
+// Crimes against the police reach it without passing 0x030170D0 (through 0x05BDC030, an officer's
+// own reaction), which is how shooting a patrol car still gave stars. The hook sits on 0x02DC30C0,
+// where the state is in hand: the event's +0x100 is a pool slot reference, not the entity handle,
+// so a first try that compared it with the player's handle on 0x01DD72B0 dropped nothing.
+constexpr uintptr_t crime_deliver_rva = 0x02DC30C0; // void (crime_state*, crime_event*, witness*)
+constexpr code_signature crime_deliver_signature = {
+    crime_deliver_rva, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38}};
+using crime_deliver_fn = void (*)(uintptr_t state, uintptr_t event, uintptr_t witness);
+using crime_state_fn = uintptr_t (*)(uint32_t handle);
+using crime_publish_fn = void (*)(uintptr_t block, uintptr_t state);
+using crime_set_level_fn = void (*)(uintptr_t state, uint32_t stamp);
+
+constexpr code_signature weapon_set_clip_signature = {
+    weapon_set_clip_rva, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28}};
+constexpr code_signature weapon_set_total_signature = {
+    weapon_set_total_rva, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78}};
 
 // Both start with the same register pushes; the RVA is what pins them to this build.
 constexpr code_signature ped_damage_signature = {
@@ -339,6 +459,99 @@ std::atomic<bool> spawned_at_valid{false};
 world_position spawned_at{};
 world_position spawn_target{};
 
+bool ammo_bound = false;
+bool wanted_bound = false;
+std::atomic<bool> never_wanted{false};
+// "Hide Face and Clothes from Cops": the first Never wanted, kept as it was when the user found
+// that with it on the police description of the player keeps only the gun. Never wanted started
+// as a copy of it and is the one that gets changed from here on.
+std::atomic<bool> hide_identity{false};
+std::atomic<uint32_t> hide_cleared{0};
+std::atomic<uint32_t> hide_blocked{0};
+uint32_t hide_reset_wait = 0; // title thread only
+int32_t wanted_level_now = -1;   // -1: not readable (no player yet)
+int32_t wanted_score_now = -1;
+// The Wanted row: one setting out of three. The two cheats behind it keep their own switches
+// (hide_identity, never_wanted); the row is the only thing that sets them, never both.
+enum class wanted_setting : int {
+    normal,
+    unidentified,
+    never,
+};
+wanted_setting wanted_now = wanted_setting::normal;
+constexpr const char* wanted_setting_descriptions[3] = {
+    "The police behave as the game intends.",
+    "Cops who see you still give you stars and can report your gun. They never learn your face or clothes.",
+    "Crimes are not filed; a running chase ends. A watching cop still gives one blinking star. Heat zones stay.",
+};
+// True while the police are after the player or know them where they stand: a level or score, a
+// chase attached, an officer's sighting, or a heat zone that recognises them (bit 3 of +0xCC8D).
+bool wanted_police_engaged = false;
+std::atomic<uint32_t> wanted_cleared{0};
+crime_publish_fn original_crime_publish = nullptr;
+crime_set_level_fn original_crime_set_level = nullptr;
+bool chase_end_bound = false;
+uint32_t chase_end_tries = 0; // title thread only
+std::atomic<uint32_t> chases_ended{0};
+std::atomic<uint32_t> chase_end_refused{0};
+// Last attempt, for the log: stage and flags before and after.
+std::atomic<uint32_t> chase_note_serial{0};
+std::atomic<uint32_t> chase_note_stage_before{0};
+std::atomic<uint32_t> chase_note_stage_after{0};
+std::atomic<uint64_t> chase_note_flags_before{0};
+std::atomic<uint64_t> chase_note_flags_after{0};
+uint32_t chase_note_logged = 0;
+bool chase_sweep_bound = false;
+bool pursuit_bound = false;
+pursuit_raise_fn original_pursuit_raise = nullptr;
+std::atomic<uint32_t> sightings_dropped{0};
+std::atomic<uint32_t> sightings_cleared{0};
+uint32_t chase_sweep_wait = 0; // title thread only
+std::atomic<uint32_t> chase_sweep_found{0};
+uint32_t wanted_reset_wait = 0; // title thread only
+std::atomic<uint32_t> wanted_blocked{0};
+int32_t wanted_last_logged = -2;
+std::atomic<bool> unlimited_ammo{false};
+std::atomic<uint32_t> ammo_held{0};      // writes that would have lowered one of the player's counts
+std::atomic<uint32_t> ammo_seen{0};      // setter calls seen while on (any weapon)
+std::atomic<uintptr_t> last_other_owner{0};
+// Diagnostics: the first weapons whose owner did not match the player, with where in the weapon
+// object the player's entity, ped or handle does appear. Filled on the title thread, logged by the menu.
+struct ammo_hit {
+    uint16_t via; // 0xFFFF in the weapon, 0xFFFE in its world object, else the object offset of the pointer followed
+    uint16_t at;
+    uint8_t kind; // 1 entity pointer, 2 ped pointer, 3 handle
+};
+struct ammo_stranger {
+    uintptr_t weapon;
+    uintptr_t owner;
+    uint32_t owner_handle;
+    uint32_t hit_count;
+    bool mine;
+    uintptr_t holder;
+    uintptr_t player_ped;
+    ammo_hit hits[10];
+};
+std::array<ammo_stranger, 12> ammo_strangers{};
+std::atomic<uint32_t> ammo_stranger_count{0};
+uint32_t ammo_strangers_logged = 0;
+// Verdicts per weapon, thrown away every two seconds so a weapon that changes hands is seen again.
+struct ammo_verdict {
+    uintptr_t weapon;
+    uintptr_t owner;
+    uint32_t generation;
+    bool mine;
+};
+std::array<ammo_verdict, 32> ammo_verdicts{};
+std::atomic<uint32_t> ammo_verdict_next{0};
+std::atomic<uint32_t> ammo_generation{1};
+float ammo_generation_timer = 0.0f;
+std::atomic<uintptr_t> cached_player_ped{0};
+float ammo_diag_timer = 0.0f;
+using weapon_set_fn = uintptr_t(__fastcall*)(uintptr_t weapon, int32_t value, int32_t record);
+weapon_set_fn original_weapon_set_clip = nullptr;
+weapon_set_fn original_weapon_set_total = nullptr;
+
 bool god_mode_bound = false;
 bool god_event_hooked = false; // outer hook in place (covers every path); the inner one is a fallback
 std::atomic<bool> god_mode{false};
@@ -402,6 +615,8 @@ weapon_loadout weapon_give{};
 enum class action {
     teleport,
     god_mode,
+    unlimited_ammo,
+    wanted_mode,
     add_money,
     give_weapon,
     spawn_vehicle,
@@ -412,11 +627,14 @@ struct menu_item {
     const char* label;
     action invoke;
     bool adjustable;
+    const char* description; // shown under the rows while this row is selected
 };
 
 enum item_index : size_t {
     idx_teleport,
     idx_god,
+    idx_ammo,
+    idx_wanted,
     idx_money,
     idx_weapon,
     idx_spawn,
@@ -425,12 +643,14 @@ enum item_index : size_t {
 };
 
 constexpr std::array<menu_item, idx_count> items = {{
-    {"Teleport to waypoint", action::teleport, false},
-    {"God mode", action::god_mode, false},
-    {"Add money", action::add_money, true},
-    {"Give weapon", action::give_weapon, true},
-    {"Spawn vehicle", action::spawn_vehicle, true},
-    {"Set time", action::set_world_time, true},
+    {"Teleport to waypoint", action::teleport, false, "Moves you to the waypoint placed on the map."},
+    {"God mode", action::god_mode, false, "You take no damage. A vehicle you are in can still be damaged."},
+    {"Unlimited ammo", action::unlimited_ammo, false, "Your own weapons stop counting down. Nobody else is affected."},
+    {"Wanted", action::wanted_mode, true, "The police behave as the game intends."},
+    {"Add money", action::add_money, true, "Adds the chosen amount to your cash. Missions may reject unbelievable sums."},
+    {"Give weapon", action::give_weapon, true, "Gives you the chosen weapon."},
+    {"Spawn vehicle", action::spawn_vehicle, true, "Spawns the chosen vehicle next to you."},
+    {"Set time", action::set_world_time, true, "Sets the world clock to the chosen hour."},
 }};
 
 bool row_visible(size_t index) {
@@ -585,6 +805,9 @@ int guarded_collect_money(uintptr_t ped, uint32_t currency, money_scan* scan) {
 bool bind_vehicles();
 bool bind_weapons();
 bool bind_god_mode();
+bool bind_ammo();
+bool bind_wanted();
+bool signature_matches(const code_signature& signature);
 
 bool validate_signatures() {
     for (const auto& signature : signatures) {
@@ -622,6 +845,8 @@ void try_bind(float delta) {
         }
         image_supported = true;
         god_mode_bound = bind_god_mode();
+        ammo_bound = bind_ammo();
+        wanted_bound = bind_wanted();
         vehicles_bound = vehicle_spawn_enabled && bind_vehicles();
         weapons_bound = bind_weapons();
         money_bound = validate_signatures();
@@ -1513,6 +1738,672 @@ void report_spawn_result() {
     }
 }
 
+// Title thread. The present value a setter is about to replace: the clip (total = false) or the
+// total of the record the setter would pick. False when the weapon has no such count.
+bool weapon_count_now(uintptr_t weapon, int32_t record, bool total, int32_t* out) {
+    const bool records = (*reinterpret_cast<const uint8_t*>(weapon + weapon_flags_offset) & 2) != 0;
+    if (!records) {
+        if (!total) {
+            return false; // the clip setter does nothing for these
+        }
+        *out = *reinterpret_cast<const int16_t*>(weapon + weapon_plain_total_offset);
+        return true;
+    }
+    const uint32_t count = *reinterpret_cast<const uint16_t*>(weapon + weapon_record_count_offset);
+    int32_t index = record;
+    if (record < 0 || static_cast<uint32_t>(record) >= count) {
+        index = *reinterpret_cast<const int32_t*>(weapon + weapon_current_record_offset);
+    }
+    const uintptr_t list = *reinterpret_cast<const uintptr_t*>(weapon + weapon_records_offset);
+    if (index < 0 || static_cast<uint32_t>(index) >= count || !list) {
+        return false;
+    }
+    const uintptr_t entry = list + static_cast<size_t>(index) * weapon_record_size;
+    *out = *reinterpret_cast<const int32_t*>(entry + (total ? record_total_offset : record_clip_offset));
+    return true;
+}
+
+bool is_local_player(uintptr_t entity);
+
+// Looks for the player's entity pointer, ped pointer or handle in a block. Faults end the block.
+void ammo_scan_block(uintptr_t base, uint32_t size, uint16_t via, uintptr_t player, uintptr_t ped,
+    uint32_t handle, ammo_stranger& entry) {
+    __try {
+        for (uint32_t at = 0; at < size && entry.hit_count < 10; at += 4) {
+            const uint32_t word = *reinterpret_cast<const uint32_t*>(base + at);
+            if (handle && word == handle) {
+                entry.hits[entry.hit_count++] = {via, static_cast<uint16_t>(at), 3};
+            }
+            if ((at & 7) == 0) {
+                const uintptr_t pointer = *reinterpret_cast<const uintptr_t*>(base + at) & ~uintptr_t{0xF};
+                if (player && pointer == player) {
+                    entry.hits[entry.hit_count++] = {via, static_cast<uint16_t>(at), 1};
+                } else if (ped && pointer == ped) {
+                    entry.hits[entry.hit_count++] = {via, static_cast<uint16_t>(at), 2};
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// Title thread, inside the caller's __try. The weapon's +0x340 is its own world object (handle kind
+// 4), not the ped holding it, so the player is looked for in that object and in what it points to.
+bool weapon_is_players(uintptr_t weapon, uintptr_t owner) {
+    const uint32_t generation = ammo_generation.load(std::memory_order_relaxed);
+    for (const ammo_verdict& verdict : ammo_verdicts) {
+        if (verdict.weapon == weapon && verdict.owner == owner && verdict.generation == generation) {
+            return verdict.mine;
+        }
+    }
+    const uintptr_t player = *reinterpret_cast<const uintptr_t*>(image_base + local_player_info_rva);
+    if (!player) {
+        return false;
+    }
+    const uint32_t handle = *reinterpret_cast<const uint32_t*>(player + player_ped_handle_offset);
+    const uintptr_t ped = cached_player_ped.load(std::memory_order_relaxed);
+    ammo_stranger entry{};
+    entry.weapon = weapon;
+    entry.owner = owner;
+    // The setters report every change to the ammo store at +0x348 (vtable 0x06396DB0). The store is a
+    // part, at +0x10, of an object whose +0x08 is the holder: the same ped object the wallet walks
+    // (the store's handlers read it as [store - 8]). Weapons nobody's inventory backs have no store.
+    const uintptr_t store = *reinterpret_cast<const uintptr_t*>(weapon + 0x348);
+    entry.owner = store;
+    uintptr_t holder = 0;
+    if (store && *reinterpret_cast<const uintptr_t*>(store) == image_base + ammo_store_vtable_rva) {
+        holder = *reinterpret_cast<const uintptr_t*>(store - 8);
+    }
+    entry.holder = holder;
+    entry.player_ped = ped;
+    (void)handle;
+    entry.mine = holder && (holder == ped || holder == player);
+    ammo_verdict& slot = ammo_verdicts[ammo_verdict_next.fetch_add(1, std::memory_order_relaxed) % ammo_verdicts.size()];
+    slot.generation = 0;
+    slot.weapon = weapon;
+    slot.owner = owner;
+    slot.mine = entry.mine;
+    slot.generation = generation;
+
+    const uint32_t count = ammo_stranger_count.load(std::memory_order_relaxed);
+    if (count < ammo_strangers.size() && (entry.mine || count < 6)) {
+        bool known = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            known = known || (ammo_strangers[i].weapon == weapon && ammo_strangers[i].mine == entry.mine);
+        }
+        if (!known) {
+            ammo_strangers[count] = entry;
+            ammo_stranger_count.store(count + 1, std::memory_order_release);
+        }
+    }
+    return entry.mine;
+}
+
+// Menu thread: keeps the player's ped for the note above and writes new notes to the log.
+void update_ammo_diagnostics(float delta) {
+    if (!unlimited_ammo.load(std::memory_order_relaxed)) {
+        return;
+    }
+    ammo_diag_timer -= delta;
+    if (ammo_diag_timer <= 0.0f) {
+        ammo_diag_timer = 1.0f;
+        cached_player_ped.store(local_player_ped(), std::memory_order_relaxed);
+    }
+    ammo_generation_timer -= delta;
+    if (ammo_generation_timer <= 0.0f) {
+        ammo_generation_timer = 2.0f;
+        ammo_generation.fetch_add(1, std::memory_order_relaxed);
+    }
+    const uint32_t count = ammo_stranger_count.load(std::memory_order_acquire);
+    for (; ammo_strangers_logged < count; ++ammo_strangers_logged) {
+        const ammo_stranger& entry = ammo_strangers[ammo_strangers_logged];
+        log_line("Cheat Menu: ammo weapon %p store %p holder %p (your ped %p): %s",
+            reinterpret_cast<void*>(entry.weapon), reinterpret_cast<void*>(entry.owner),
+            reinterpret_cast<void*>(entry.holder), reinterpret_cast<void*>(entry.player_ped),
+            entry.mine ? "YOURS" : "other");
+    }
+}
+
+// The value to hand to the title's setter: the present one when ours is on, the weapon is the
+// local player's and the write would lower the count. Faults let the title's value through.
+int32_t held_ammo(uintptr_t weapon, int32_t value, int32_t record, bool total) {
+    if (!unlimited_ammo.load(std::memory_order_relaxed) || !weapon) {
+        return value;
+    }
+    ammo_seen.fetch_add(1, std::memory_order_relaxed);
+    __try {
+        const uintptr_t owner = *reinterpret_cast<const uintptr_t*>(weapon + weapon_owner_offset);
+        if (!is_local_player(owner) && !weapon_is_players(weapon, owner)) {
+            last_other_owner.store(owner, std::memory_order_relaxed);
+            return value;
+        }
+        int32_t now = 0;
+        if (weapon_count_now(weapon, record, total, &now) && value < now) {
+            ammo_held.fetch_add(1, std::memory_order_relaxed);
+            return now;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return value;
+}
+
+uintptr_t __fastcall weapon_set_clip_detour(uintptr_t weapon, int32_t value, int32_t record) {
+    return original_weapon_set_clip(weapon, held_ammo(weapon, value, record, false), record);
+}
+
+uintptr_t __fastcall weapon_set_total_detour(uintptr_t weapon, int32_t value, int32_t record) {
+    return original_weapon_set_total(weapon, held_ammo(weapon, value, record, true), record);
+}
+
+bool signature_matches(const code_signature& signature);
+
+bool bind_ammo() {
+    if (!signature_matches(weapon_set_clip_signature) || !signature_matches(weapon_set_total_signature)) {
+        log_line("Cheat Menu: ammo setters do not match at RVA %08llX / %08llX",
+            static_cast<unsigned long long>(weapon_set_clip_rva), static_cast<unsigned long long>(weapon_set_total_rva));
+        return false;
+    }
+    const bool clip = host_api->install_hook(reinterpret_cast<void*>(image_base + weapon_set_clip_rva),
+        reinterpret_cast<void*>(&weapon_set_clip_detour), reinterpret_cast<void**>(&original_weapon_set_clip)) != 0;
+    const bool total = clip && host_api->install_hook(reinterpret_cast<void*>(image_base + weapon_set_total_rva),
+        reinterpret_cast<void*>(&weapon_set_total_detour), reinterpret_cast<void**>(&original_weapon_set_total)) != 0;
+    log_line("Cheat Menu: unlimited ammo hooks: clip %s, total %s", clip ? "installed" : "FAILED",
+        total ? "installed" : "FAILED");
+    return clip && total;
+}
+
+bool crime_state_is_players(uintptr_t state) {
+    const uintptr_t player = *reinterpret_cast<const uintptr_t*>(image_base + local_player_info_rva);
+    const uintptr_t entity = *reinterpret_cast<const uintptr_t*>(state + crime_entity_offset) & ~uintptr_t{0xF};
+    return player && entity == player;
+}
+
+bool crime_state_dirty(uintptr_t state) {
+    const int32_t score = *reinterpret_cast<const int32_t*>(state + crime_score_offset);
+    const int32_t level = *reinterpret_cast<const int32_t*>(state + crime_level_offset);
+    const uint32_t incident = *reinterpret_cast<const uint32_t*>(state + crime_incident_offset);
+    const uint32_t pending = *reinterpret_cast<const uint32_t*>(state + crime_incident_pending_offset);
+    return score > 0 || level > 0 || (incident & 0x1FFFF) != 0x1FFFF || (pending & 0x1FFFF) != 0x1FFFF;
+}
+
+// ---- Hide Face and Clothes from Cops (frozen; change Never wanted below instead) ----
+
+// Every frame, for the player's crime state: as soon as a score, a level or a police incident shows
+// up, the title's own full reset of the state runs. Not more than about four times a second.
+// The gun is not covered. After an officer radios it in, the HUD shows the gun icon, and neither
+// emptying the state's description lists (+0x1460, +0x15E0, +0x1760, with 0x03013E80) nor clearing
+// the low four bits of a chase's +0xACA8 removed it, though both found things to clear. Whatever
+// drives that icon is somewhere else; it may be a live "visibly armed" check, not a stored record.
+void hide_identity_frame(uintptr_t state) {
+    if (hide_reset_wait > 0) {
+        --hide_reset_wait;
+    } else if (crime_state_dirty(state)) {
+        hide_reset_wait = 15;
+        title_function<crime_reset_fn>(crime_reset_rva)(state);
+        hide_cleared.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// Whenever a crime has changed the player's score: it is emptied before the title turns it into a
+// level, so the level never leaves 0 and no "now wanted" change is announced.
+void hide_identity_score(uintptr_t state) {
+    int32_t* score = reinterpret_cast<int32_t*>(state + crime_score_offset);
+    if (*score > 0) {
+        *score = 0;
+        hide_blocked.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// ---- Never wanted (a copy of the above to improve on) ----
+
+crime_commit_fn original_crime_commit = nullptr;
+crime_deliver_fn original_crime_deliver = nullptr;
+std::atomic<uint32_t> wanted_events_dropped{0};
+std::atomic<uint32_t> wanted_events_passed{0}; // with the cheat off
+
+bool crime_state_is_players(uintptr_t state);
+
+bool crime_state_is_players_safe(uintptr_t state) {
+    __try {
+        return state && crime_state_is_players(state);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void __fastcall crime_deliver_detour(uintptr_t state, uintptr_t event, uintptr_t witness) {
+    if (crime_state_is_players_safe(state)) {
+        if (never_wanted.load(std::memory_order_relaxed)) {
+            wanted_events_dropped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        wanted_events_passed.fetch_add(1, std::memory_order_relaxed);
+    }
+    original_crime_deliver(state, event, witness);
+}
+std::atomic<uint32_t> wanted_crimes_dropped{0};
+// With the cheat off: the player's crimes that went through untouched, so the row can show whether
+// the title is creating and filing crimes at all.
+std::atomic<uint32_t> wanted_crimes_passed{0};
+std::atomic<uint32_t> wanted_crimes_unknown{0}; // crimes that name no culprit, let through
+
+// The crime object names its own culprit: the title's first step in 0x030170D0 is the virtual call
+// at +0x2F0 of the crime, which returns that entity (and the routine leaves when it is null). The
+// second argument is somebody else, a witness when the caller already has one.
+bool crime_is_players(uintptr_t crime) {
+    __try {
+        const uintptr_t player = *reinterpret_cast<const uintptr_t*>(image_base + local_player_info_rva);
+        if (!player || !crime) {
+            return false;
+        }
+        const uintptr_t table = *reinterpret_cast<const uintptr_t*>(crime);
+        using culprit_fn = uintptr_t (*)(uintptr_t crime);
+        const culprit_fn culprit_of = *reinterpret_cast<const culprit_fn*>(table + 0x2F0);
+        const uintptr_t culprit = culprit_of(crime);
+        if (!culprit) {
+            wanted_crimes_unknown.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        return culprit == player;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uintptr_t __fastcall crime_commit_detour(uintptr_t crime, uintptr_t witness, uint32_t a3, uint32_t a4,
+    uintptr_t a5, uintptr_t a6, uint8_t a7) {
+    if (crime_is_players(crime)) {
+        if (never_wanted.load(std::memory_order_relaxed)) {
+            wanted_crimes_dropped.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        wanted_crimes_passed.fetch_add(1, std::memory_order_relaxed);
+    }
+    return original_crime_commit(crime, witness, a3, a4, a5, a6, a7);
+}
+
+// Menu thread.
+void log_chase_notes() {
+    const uint32_t serial = chase_note_serial.load(std::memory_order_acquire);
+    if (serial == chase_note_logged) {
+        return;
+    }
+    chase_note_logged = serial;
+    if (serial > 40 && serial % 40 != 0) {
+        return; // a chase the title refuses to end is retried four times a second
+    }
+    log_line("Cheat Menu: chase end try %u: stage %u -> %u, flags %016llX -> %016llX; %u ended, %u refused, %u found by sweep", serial,
+        chase_note_stage_before.load(std::memory_order_relaxed), chase_note_stage_after.load(std::memory_order_relaxed),
+        static_cast<unsigned long long>(chase_note_flags_before.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(chase_note_flags_after.load(std::memory_order_relaxed)),
+        chases_ended.load(std::memory_order_relaxed), chase_end_refused.load(std::memory_order_relaxed),
+        chase_sweep_found.load(std::memory_order_relaxed));
+}
+
+// Returns true when the state may be reset: no chase attached, the chase was ended, or the title
+// kept refusing for about five seconds.
+bool never_wanted_end_chase(uintptr_t state) {
+    if (!chase_end_bound) {
+        return true;
+    }
+    const uint32_t reference = *reinterpret_cast<const uint32_t*>(state + crime_incident_offset);
+    if ((reference & 0x1FFFF) == 0x1FFFF) {
+        chase_end_tries = 0;
+        return true;
+    }
+    const uintptr_t incident = title_function<incident_from_ref_fn>(incident_from_ref_rva)(reference, 0);
+    if (!incident) {
+        chase_end_tries = 0;
+        return true; // already over
+    }
+    const uint64_t ended_bit = 1ull << 33;
+    const uint32_t stage_before = *reinterpret_cast<const uint32_t*>(incident + incident_stage_offset);
+    const uint64_t flags_before = *reinterpret_cast<const uint64_t*>(incident + incident_flags_offset);
+    title_function<incident_end_fn>(incident_end_rva)(incident);
+    const uint32_t stage_after = *reinterpret_cast<const uint32_t*>(incident + incident_stage_offset);
+    const uint64_t flags_after = *reinterpret_cast<const uint64_t*>(incident + incident_flags_offset);
+    chase_note_stage_before.store(stage_before, std::memory_order_relaxed);
+    chase_note_stage_after.store(stage_after, std::memory_order_relaxed);
+    chase_note_flags_before.store(flags_before, std::memory_order_relaxed);
+    chase_note_flags_after.store(flags_after, std::memory_order_relaxed);
+    chase_note_serial.fetch_add(1, std::memory_order_release);
+    if ((flags_after & ended_bit) != 0 && (flags_before & ended_bit) == 0) {
+        chases_ended.fetch_add(1, std::memory_order_relaxed);
+        chase_end_tries = 0;
+        return true;
+    }
+    chase_end_refused.fetch_add(1, std::memory_order_relaxed);
+    if (++chase_end_tries >= 20) {
+        chase_end_tries = 0;
+        return true;
+    }
+    return false;
+}
+
+// Ends one incident with the title's own routine; true when it took.
+bool end_incident(uintptr_t incident) {
+    const uint64_t ended_bit = 1ull << 33;
+    const uint32_t stage_before = *reinterpret_cast<const uint32_t*>(incident + incident_stage_offset);
+    const uint64_t flags_before = *reinterpret_cast<const uint64_t*>(incident + incident_flags_offset);
+    if ((flags_before & ended_bit) != 0) {
+        return true;
+    }
+    title_function<incident_end_fn>(incident_end_rva)(incident);
+    const uint64_t flags_after = *reinterpret_cast<const uint64_t*>(incident + incident_flags_offset);
+    chase_note_stage_before.store(stage_before, std::memory_order_relaxed);
+    chase_note_stage_after.store(*reinterpret_cast<const uint32_t*>(incident + incident_stage_offset),
+        std::memory_order_relaxed);
+    chase_note_flags_before.store(flags_before, std::memory_order_relaxed);
+    chase_note_flags_after.store(flags_after, std::memory_order_relaxed);
+    chase_note_serial.fetch_add(1, std::memory_order_release);
+    if ((flags_after & ended_bit) != 0) {
+        chases_ended.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    chase_end_refused.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
+// About four times a second: every live incident whose suspect is the player is ended.
+void never_wanted_sweep() {
+    if (!chase_sweep_bound) {
+        return;
+    }
+    if (chase_sweep_wait > 0) {
+        --chase_sweep_wait;
+        return;
+    }
+    chase_sweep_wait = 15;
+    const uintptr_t player = *reinterpret_cast<const uintptr_t*>(image_base + local_player_info_rva);
+    const uintptr_t pool = *reinterpret_cast<const uintptr_t*>(image_base + incident_pool_rva);
+    if (!player || !pool) {
+        return;
+    }
+    const uintptr_t items_at = *reinterpret_cast<const uintptr_t*>(pool);
+    const uint32_t size = *reinterpret_cast<const uint32_t*>(pool + 0x08);
+    const uint32_t capacity = *reinterpret_cast<const uint32_t*>(pool + 0x0C);
+    const uint32_t* slots = *reinterpret_cast<const uint32_t* const*>(pool + 0x28);
+    const uint32_t live = *reinterpret_cast<const uint32_t*>(pool + 0x30);
+    if (!items_at || !slots || size < 0xB280 || capacity == 0 || capacity > 512) {
+        return;
+    }
+    for (uint32_t i = 0; i < capacity; ++i) {
+        if ((slots[i] & live) != live) {
+            continue;
+        }
+        const uintptr_t incident = items_at + static_cast<uintptr_t>(i) * size;
+        const uint32_t suspect = *reinterpret_cast<const uint32_t*>(incident + incident_suspect_offset);
+        if ((suspect & 0x1FFFF) == 0x1FFFF) {
+            continue;
+        }
+        if (title_function<suspect_entity_fn>(suspect_entity_rva)(suspect) != player) {
+            continue;
+        }
+        if ((*reinterpret_cast<const uint64_t*>(incident + incident_flags_offset) & (1ull << 33)) == 0) {
+            chase_sweep_found.fetch_add(1, std::memory_order_relaxed);
+            end_incident(incident);
+        }
+    }
+}
+
+bool crime_state_is_players(uintptr_t state);
+
+bool pursuit_state_is_players(uintptr_t state) {
+    __try {
+        return state && crime_state_is_players(state);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Title thread, when an officer notices somebody.
+void __fastcall pursuit_raise_detour(uintptr_t state, int32_t raised_to, uintptr_t officer, uint8_t notify) {
+    if (never_wanted.load(std::memory_order_relaxed) && pursuit_state_is_players(state)) {
+        sightings_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original_pursuit_raise(state, raised_to, officer, notify);
+}
+
+void never_wanted_frame(uintptr_t state) {
+    never_wanted_sweep();
+    // A status raised before the cheat was switched on.
+    if (pursuit_bound && *reinterpret_cast<const int32_t*>(state + pursuit_status_offset) > 0) {
+        title_function<pursuit_clear_fn>(pursuit_clear_rva)(state, 1);
+        sightings_cleared.fetch_add(1, std::memory_order_relaxed);
+    }
+    // A heat zone that already exists is not touched: the area keeps the description the police
+    // hold, and neither answering "not known here" for 0x00C28FD0 (whether an entity stands in a
+    // zone that knows it) nor the reset below removed its red star. It goes by the title's rules.
+    if (wanted_reset_wait > 0) {
+        --wanted_reset_wait;
+    } else if (crime_state_dirty(state)) {
+        wanted_reset_wait = 15;
+        if (!never_wanted_end_chase(state)) {
+            return; // keep the reference so the next try can find the chase again
+        }
+        title_function<crime_reset_fn>(crime_reset_rva)(state);
+        wanted_cleared.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void never_wanted_score(uintptr_t state) {
+    int32_t* score = reinterpret_cast<int32_t*>(state + crime_score_offset);
+    if (*score > 0) {
+        *score = 0;
+        wanted_blocked.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// Title thread, every frame for every crime state.
+void __fastcall crime_publish_detour(uintptr_t block, uintptr_t state) {
+    const bool hide = hide_identity.load(std::memory_order_relaxed);
+    const bool never = never_wanted.load(std::memory_order_relaxed);
+    if ((hide || never) && state) {
+        __try {
+            if (crime_state_is_players(state)) {
+                if (hide) {
+                    hide_identity_frame(state);
+                }
+                if (never) {
+                    never_wanted_frame(state);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    original_crime_publish(block, state);
+}
+
+// Title thread, whenever a crime has changed someone's score.
+void __fastcall crime_set_level_detour(uintptr_t state, uint32_t stamp) {
+    const bool hide = hide_identity.load(std::memory_order_relaxed);
+    const bool never = never_wanted.load(std::memory_order_relaxed);
+    if ((hide || never) && state) {
+        __try {
+            if (crime_state_is_players(state)) {
+                if (hide) {
+                    hide_identity_score(state);
+                }
+                if (never) {
+                    never_wanted_score(state);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    original_crime_set_level(state, stamp);
+}
+
+bool bind_wanted() {
+    if (!signature_matches(crime_state_signature) || !signature_matches(crime_publish_signature)
+        || !signature_matches(crime_set_level_signature) || !signature_matches(crime_reset_signature)) {
+        log_line("Cheat Menu: never wanted locked (crime code does not match)");
+        return false;
+    }
+    const bool hooked = host_api->install_hook(reinterpret_cast<void*>(image_base + crime_publish_rva),
+        reinterpret_cast<void*>(&crime_publish_detour), reinterpret_cast<void**>(&original_crime_publish)) != 0;
+    const bool level = hooked && host_api->install_hook(reinterpret_cast<void*>(image_base + crime_set_level_rva),
+        reinterpret_cast<void*>(&crime_set_level_detour), reinterpret_cast<void**>(&original_crime_set_level)) != 0;
+    log_line("Cheat Menu: never wanted hooks: publish %s, set level %s", hooked ? "installed" : "FAILED",
+        level ? "installed" : "FAILED");
+    chase_end_bound = signature_matches(incident_from_ref_signature) && signature_matches(incident_end_signature);
+    log_line("Cheat Menu: chase end %s", chase_end_bound ? "ready" : "locked (incident code does not match)");
+    if (signature_matches(pursuit_raise_signature) && signature_matches(pursuit_clear_signature)) {
+        pursuit_bound = host_api->install_hook(reinterpret_cast<void*>(image_base + pursuit_raise_rva),
+            reinterpret_cast<void*>(&pursuit_raise_detour), reinterpret_cast<void**>(&original_pursuit_raise)) != 0;
+    }
+    log_line("Cheat Menu: pursuit status hook %s", pursuit_bound ? "installed" : "NOT installed");
+    chase_sweep_bound = chase_end_bound && signature_matches(suspect_entity_signature);
+    log_line("Cheat Menu: chase sweep %s", chase_sweep_bound ? "ready" : "locked");
+    if (hooked && level && signature_matches(crime_commit_signature)) {
+        const bool commit = host_api->install_hook(reinterpret_cast<void*>(image_base + crime_commit_rva),
+            reinterpret_cast<void*>(&crime_commit_detour), reinterpret_cast<void**>(&original_crime_commit)) != 0;
+        log_line("Cheat Menu: crime commit hook %s", commit ? "installed" : "FAILED");
+        if (signature_matches(crime_deliver_signature)) {
+            const bool deliver = host_api->install_hook(reinterpret_cast<void*>(image_base + crime_deliver_rva),
+                reinterpret_cast<void*>(&crime_deliver_detour), reinterpret_cast<void**>(&original_crime_deliver)) != 0;
+            log_line("Cheat Menu: crime deliver hook %s", deliver ? "installed" : "FAILED");
+        } else {
+            log_line("Cheat Menu: crime deliver code does not match");
+        }
+    }
+    return hooked && level;
+}
+
+// Menu thread, every frame: reads the player's wanted score and level for the row.
+void update_wanted() {
+    wanted_level_now = -1;
+    wanted_police_engaged = false;
+    if (!wanted_bound) {
+        return;
+    }
+    __try {
+        const uintptr_t player = *reinterpret_cast<const uintptr_t*>(image_base + local_player_info_rva);
+        if (!player) {
+            return;
+        }
+        const uint32_t handle = *reinterpret_cast<const uint32_t*>(player + player_ped_handle_offset);
+        const uintptr_t state = title_function<crime_state_fn>(crime_state_rva)(handle);
+        if (!state) {
+            return;
+        }
+        wanted_level_now = *reinterpret_cast<const int32_t*>(state + crime_level_offset);
+        wanted_score_now = *reinterpret_cast<const int32_t*>(state + crime_score_offset);
+        const uint32_t chase = *reinterpret_cast<const uint32_t*>(state + crime_incident_offset);
+        const int32_t sighting = *reinterpret_cast<const int32_t*>(state + pursuit_status_offset);
+        const bool known_here = (*reinterpret_cast<const uint8_t*>(state + 0xCC8D) & 0x08) != 0;
+        wanted_police_engaged = wanted_level_now > 0 || wanted_score_now > 0 || (chase & 0x1FFFF) != 0x1FFFF
+            || sighting > 0 || known_here;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        wanted_level_now = -1;
+        wanted_police_engaged = false;
+    }
+}
+
+// Kept apart from the __try above: writes the level to the log whenever it changes.
+void log_wanted_changes() {
+    if (wanted_level_now != wanted_last_logged) {
+        log_line("Cheat Menu: wanted level %d (was %d), score %d, never wanted %s, cleared %u, blocked %u",
+            wanted_level_now, wanted_last_logged, wanted_score_now,
+            never_wanted.load(std::memory_order_relaxed) ? "on" : "off",
+            wanted_cleared.load(std::memory_order_relaxed), wanted_blocked.load(std::memory_order_relaxed));
+        wanted_last_logged = wanted_level_now;
+    }
+}
+
+// Applies a setting of the Wanted row. Hide Clothes and Face only keeps the police from learning who
+// the player is; it cannot make them forget. So while they are after the player, or know them here,
+// it is refused and the step goes on to the next setting in the direction asked for: Never wanted
+// (which ends the chase, and leaves the title's heat zone behind) or back to Normal.
+void set_wanted_setting(wanted_setting wanted, int direction) {
+    if (!wanted_bound) {
+        set_status(tone::bad, "Wanted locked: crime code does not match build 6AF783D4");
+        return;
+    }
+    bool skipped = false;
+    if (wanted == wanted_setting::unidentified && wanted_police_engaged) {
+        skipped = true;
+        wanted = direction < 0 ? wanted_setting::normal : wanted_setting::never;
+    }
+    if (wanted == wanted_now) {
+        if (skipped) {
+            set_status(tone::bad, "Hide Clothes and Face is not available: the police are already after you or know you here");
+        }
+        return;
+    }
+    if (wanted_now == wanted_setting::never) {
+        log_line("Cheat Menu: never wanted off; %u crimes and %u delivered events dropped, %u with no culprit let through, %u resets",
+            wanted_crimes_dropped.load(std::memory_order_relaxed), wanted_events_dropped.load(std::memory_order_relaxed),
+            wanted_crimes_unknown.load(std::memory_order_relaxed), wanted_cleared.load(std::memory_order_relaxed));
+    }
+    hide_cleared.store(0, std::memory_order_relaxed);
+    hide_blocked.store(0, std::memory_order_relaxed);
+    wanted_crimes_dropped.store(0, std::memory_order_relaxed);
+    wanted_events_dropped.store(0, std::memory_order_relaxed);
+    sightings_dropped.store(0, std::memory_order_relaxed);
+    sightings_cleared.store(0, std::memory_order_relaxed);
+    wanted_crimes_unknown.store(0, std::memory_order_relaxed);
+    wanted_cleared.store(0, std::memory_order_relaxed);
+    wanted_blocked.store(0, std::memory_order_relaxed);
+    // Never both: the one being left goes off before the other comes on.
+    hide_identity.store(false, std::memory_order_relaxed);
+    never_wanted.store(false, std::memory_order_relaxed);
+    if (wanted == wanted_setting::unidentified) {
+        hide_identity.store(true, std::memory_order_relaxed);
+    } else if (wanted == wanted_setting::never) {
+        never_wanted.store(true, std::memory_order_relaxed);
+    }
+    wanted_now = wanted;
+    switch (wanted) {
+    case wanted_setting::normal:
+        set_status(tone::good, "Wanted: Normal");
+        break;
+    case wanted_setting::unidentified:
+        set_status(tone::good, "Wanted: Hide Clothes and Face. Police cannot learn your face or clothes");
+        break;
+    case wanted_setting::never:
+        set_status(tone::good, skipped
+            ? "Wanted: Never wanted. Hide Clothes and Face skipped, the police already know you"
+            : "Wanted: Never wanted. Your crimes are not filed");
+        break;
+    }
+}
+
+// Left/Right stop at the ends; Enter goes round.
+void step_wanted_setting(int direction, bool wrap) {
+    int next = static_cast<int>(wanted_now) + (direction < 0 ? -1 : 1);
+    if (wrap) {
+        next = (next + 3) % 3;
+    } else if (next < 0 || next > 2) {
+        return;
+    }
+    set_wanted_setting(static_cast<wanted_setting>(next), direction);
+}
+
+void toggle_unlimited_ammo() {
+    if (!ammo_bound) {
+        set_status(tone::bad, "Unlimited ammo locked: ammo code does not match build 6AF783D4");
+        return;
+    }
+    const bool on = !unlimited_ammo.load(std::memory_order_relaxed);
+    if (on) {
+        ammo_held.store(0, std::memory_order_relaxed);
+        ammo_seen.store(0, std::memory_order_relaxed);
+        last_other_owner.store(0, std::memory_order_relaxed);
+        ammo_stranger_count.store(0, std::memory_order_release);
+        ammo_strangers_logged = 0;
+        ammo_diag_timer = 0.0f;
+    } else {
+        // Diagnostics: if nothing was held while firing, the owner match is what to look at.
+        log_line("Cheat Menu: unlimited ammo off; held %u of %u ammo writes; last other owner %p",
+            ammo_held.load(std::memory_order_relaxed), ammo_seen.load(std::memory_order_relaxed),
+            reinterpret_cast<void*>(last_other_owner.load(std::memory_order_relaxed)));
+    }
+    unlimited_ammo.store(on, std::memory_order_relaxed);
+    set_status(tone::good, on ? "Unlimited ammo ON: your own weapons stop counting down" : "Unlimited ammo OFF");
+}
+
 void refresh_wallet() {
     wallet.valid = false;
     if (!money_bound || money_faulted || !local_player_ped()) {
@@ -1728,8 +2619,15 @@ void add_money() {
     wallet_refresh_timer = 0.0f;
 }
 
+bool horizontal_was_press = false; // the last Left/Right was a fresh press, not a repeat
+
 void adjust_selected(int direction, bool large_step) {
     switch (selected_item) {
+    case idx_wanted:
+        if (horizontal_was_press) { // one step for each press; holding the key does not spin through
+            step_wanted_setting(direction, false);
+        }
+        break;
     case idx_time:
         world_hour = (world_hour + direction + 24) % 24;
         break;
@@ -1766,6 +2664,12 @@ void invoke_selected() {
     case action::god_mode:
         toggle_god_mode();
         break;
+    case action::wanted_mode:
+        step_wanted_setting(1, true);
+        break;
+    case action::unlimited_ammo:
+        toggle_unlimited_ammo();
+        break;
     case action::add_money:
         add_money();
         break;
@@ -1785,6 +2689,7 @@ void invoke_selected() {
 
 // Left/Right with hold-to-repeat.
 int horizontal_input(const victory_mod_frame* frame) {
+    horizontal_was_press = false;
     int direction = 0;
     if (frame->key_pressed(VK_LEFT)) {
         direction = -1;
@@ -1792,6 +2697,7 @@ int horizontal_input(const victory_mod_frame* frame) {
         direction = 1;
     }
     if (direction != 0) {
+        horizontal_was_press = true;
         repeat_direction = direction;
         repeat_timer = 0.4f;
         return direction;
@@ -1827,6 +2733,33 @@ void format_row(size_t index, char* label, size_t label_size, char* value, size_
                 damage_seen.load(std::memory_order_relaxed));
         } else {
             std::snprintf(value, value_size, "OFF");
+        }
+        break;
+    case idx_ammo:
+        if (!ammo_bound) {
+            std::snprintf(value, value_size, "LOCKED");
+        } else if (unlimited_ammo.load(std::memory_order_relaxed)) {
+            std::snprintf(value, value_size, "ON  (%u/%u held)", ammo_held.load(std::memory_order_relaxed),
+                ammo_seen.load(std::memory_order_relaxed));
+        } else {
+            std::snprintf(value, value_size, "OFF");
+        }
+        break;
+    case idx_wanted:
+        if (!wanted_bound) {
+            std::snprintf(value, value_size, "LOCKED");
+        } else if (wanted_now == wanted_setting::never) {
+            std::snprintf(value, value_size, "<  Never wanted  (%u crimes, %u chases stopped)  >",
+                wanted_crimes_dropped.load(std::memory_order_relaxed) + wanted_events_dropped.load(std::memory_order_relaxed),
+                chases_ended.load(std::memory_order_relaxed));
+        } else if (wanted_now == wanted_setting::unidentified) {
+            std::snprintf(value, value_size, "<  Hide Clothes and Face  (%u wiped)  >",
+                hide_blocked.load(std::memory_order_relaxed) + hide_cleared.load(std::memory_order_relaxed));
+        } else if (wanted_level_now < 0) {
+            std::snprintf(value, value_size, "<  Normal  >");
+        } else {
+            std::snprintf(value, value_size, wanted_police_engaged ? "<  Normal  (level %d, police on you)  >"
+                : "<  Normal  (level %d)  >", wanted_level_now);
         }
         break;
     case idx_money: {
@@ -1893,14 +2826,31 @@ bool frame_has_rect(const victory_mod_frame* frame) {
 // Callbacks
 // ---------------------------------------------------------------------------
 
+constexpr const char* mod_version = "0.12.0";
+
+// Shown for a few seconds after the mod is loaded, also with the menu closed. The marker in the
+// process environment outlives the DLL, so a load after the first one is a hot reload (F9).
+float load_notice_left = 0.0f;
+bool load_notice_reload = false;
+// F9 with nothing new to load leaves this mod running; say so a moment after the key.
+float reload_wait = 0.0f;
+float reload_nothing_left = 0.0f;
+
 void VICTORY_MOD_CALL on_load(const victory_mod_host_api* host) {
     host_api = host;
-    host_api->log(VICTORY_MOD_LOG_INFO, "Cheat Menu 0.11.0 loaded; press F5 to toggle");
+    load_notice_reload = GetEnvironmentVariableA("CHEAT_MENU_LOADED", nullptr, 0) != 0;
+    SetEnvironmentVariableA("CHEAT_MENU_LOADED", "1");
+    load_notice_left = 6.0f;
+    log_line("Cheat Menu %s loaded; press F5 to toggle", mod_version);
 }
 
 void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
     const float delta = frame->delta_seconds;
     try_bind(delta);
+    update_ammo_diagnostics(delta);
+    update_wanted();
+    log_wanted_changes();
+    log_chase_notes();
     status_age += delta;
     report_spawn_result();
     report_weapon_result();
@@ -1916,6 +2866,29 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
     if (!frame_has_input(frame)) {
         draw_text(frame, 24.0f, 24.0f, 20.0f, 0xFF7A7AFF, "Cheat Menu requires the extended input ABI");
         return;
+    }
+    // Slow frames (binding scans the title right after a load) must not eat the notice.
+    const float notice_step = delta < 0.1f ? delta : 0.1f;
+    if (frame->key_pressed(VK_F9)) {
+        reload_wait = 1.0f;
+    } else if (reload_wait > 0.0f) {
+        reload_wait -= notice_step;
+        if (reload_wait <= 0.0f) {
+            reload_nothing_left = 4.0f;
+        }
+    }
+    if (reload_nothing_left > 0.0f && load_notice_left <= 0.0f) {
+        reload_nothing_left -= notice_step;
+        char notice[96];
+        std::snprintf(notice, sizeof(notice), "Hot reload: nothing new to load  (Cheat Menu %s)", mod_version);
+        draw_text(frame, 24.0f, 24.0f, 22.0f, 0xFFD27AFF, notice);
+    }
+    if (load_notice_left > 0.0f) {
+        load_notice_left -= notice_step;
+        char notice[96];
+        std::snprintf(notice, sizeof(notice), "%s  (Cheat Menu %s)",
+            load_notice_reload ? "Hot reload complete" : "Cheat Menu loaded", mod_version);
+        draw_text(frame, 24.0f, 24.0f, 22.0f, 0x76E6A7FF, notice);
     }
     if (frame->key_pressed(VK_F5)) {
         menu_open = !menu_open;
@@ -1992,6 +2965,15 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
     float content_width = (std::max)({text_width(frame, title_size, "VICTORY CHEAT MENU"),
         text_width(frame, info_size, wallet_line), text_width(frame, info_size, position_line),
         text_width(frame, 16.0f, hint), text_width(frame, 18.0f, status), 420.0f});
+    constexpr float description_size = 17.0f;
+    for (size_t index = 0; index < items.size(); ++index) {
+        if (row_visible(index)) { // every row's, so the panel keeps its width while the selection moves
+            content_width = (std::max)(content_width, text_width(frame, description_size, items[index].description));
+        }
+    }
+    for (const char* description : wanted_setting_descriptions) {
+        content_width = (std::max)(content_width, text_width(frame, description_size, description));
+    }
     for (size_t index = 0; index < items.size(); ++index) {
         if (!row_visible(index)) {
             continue;
@@ -2003,7 +2985,7 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
             text_width(frame, row_size, label) + text_width(frame, row_size, value) + 80.0f);
     }
     const float panel_width = content_width + padding * 2.0f;
-    const float panel_height = padding * 2.0f + 44.0f + 56.0f + row_height * static_cast<float>(visible_row_count()) + 70.0f;
+    const float panel_height = padding * 2.0f + 44.0f + 56.0f + row_height * static_cast<float>(visible_row_count()) + 70.0f + 28.0f;
     const float left = std::floor((static_cast<float>(frame->width) - panel_width) * 0.5f);
     const float top = std::floor((static_cast<float>(frame->height) - panel_height) * 0.5f);
     const bool has_rect = frame_has_rect(frame);
@@ -2040,7 +3022,10 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
         y += row_height;
     }
 
-    y += 10.0f;
+    y += 6.0f;
+    draw_text(frame, x, y, description_size, 0xCBD5E1FF, selected_item == idx_wanted
+        ? wanted_setting_descriptions[static_cast<int>(wanted_now)] : items[selected_item].description);
+    y += 28.0f + 4.0f;
     uint32_t color = status_tone == tone::good ? 0x86EFACFF : (status_tone == tone::bad ? 0xFCA5A5FF : 0xFDE68AFF);
     if (status_age < 0.25f) {
         color = 0xFFFFFFFF; // flash so every Enter press is visibly acknowledged
@@ -2052,6 +3037,10 @@ void VICTORY_MOD_CALL on_frame(const victory_mod_frame* frame) {
 
 void VICTORY_MOD_CALL on_unload() {
     spawn_pending.store(false, std::memory_order_release); // hooks stay live until the host removes them
+    unlimited_ammo.store(false, std::memory_order_relaxed); // the hooks pass everything through
+    never_wanted.store(false, std::memory_order_relaxed);
+    hide_identity.store(false, std::memory_order_relaxed);
+    wanted_now = wanted_setting::normal;
     if (host_api) {
         host_api->log(VICTORY_MOD_LOG_INFO, "Cheat Menu unloaded");
     }
@@ -2062,7 +3051,7 @@ const victory_mod_descriptor descriptor = {
     sizeof(victory_mod_descriptor),
     VICTORY_MOD_SDK_ABI_VERSION,
     "Cheat Menu",
-    "0.11.0",
+    mod_version,
     on_load,
     on_frame,
     on_unload,
