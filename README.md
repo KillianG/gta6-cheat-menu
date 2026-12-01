@@ -2,10 +2,11 @@
 
 An in-game cheat menu for GTA 6 running in [VIctory](https://github.com/trustno1-coder/VIctory-NVIDIA).
 It is a mod for [gta6-mod-sdk](https://github.com/KillianG/gta6-mod-sdk), which loads native DLL
-mods into the game and draws their overlay.
+mods into the game. The menu itself is only rows and messages: the SDK draws the panel, and every
+cheat is a call into the SDK's game API.
 
-> Supported title build: `6AF783D4` (Xbox Series `v1.0.2.1`). The menu checks the build and
-> disables what it doesn't recognize.
+> Supported title build: `6AF783D4` (Xbox Series `v1.0.2.1`). The SDK checks the build and the
+> menu shows what it doesn't recognize as `LOCKED`.
 
 ## Features
 
@@ -18,7 +19,7 @@ mods into the game and draws their overlay.
 | Add money | ✅ Cash goes up at once; the HUD shows it on the next purchase |
 | Set time of day | ✅ |
 | Give weapon | ✅ Every weapon the game defines with a real model (115 on this build: pistols, rifles, shotguns, SMGs, melee, throwables), listed by its in-game name in the game's language and given at once with 500 rounds. See below for the carry limit |
-| Spawn vehicle | ⛔ Hidden for now: the vehicle is created but never inserted into the world, and the game crashes a little later. The code is still there, behind `vehicle_spawn_enabled` in `src/mod.cpp` |
+| Spawn vehicle | ⛔ Hidden for now: the vehicle is created but never inserted into the world, and the game crashes a little later. The SDK keeps the feature switched off |
 | God mode (vehicle) | 🚧 Research in progress |
 
 In game, press **F5** to open the menu. Arrow keys move and change values (**Shift** for x100,
@@ -47,7 +48,7 @@ Known gaps:
 - **Never wanted:** a heat zone you already have is not removed. Ending a chase leaves the game's
   usual heat zone behind.
 - **Hide Clothes and Face:** the gun is not hidden. Two attempts to clear it failed; they are
-  recorded in a comment in `src/mod.cpp`.
+  recorded in the SDK, in a comment in `src/game/wanted.cpp`.
 - **Both:** an officer who sees a drawn weapon still reacts to it. That is the officer's own
   perception, not the wanted system.
 
@@ -86,8 +87,10 @@ To uninstall, delete `gta6-mod-sdk.dll` and the `gta6-mod-sdk` folder from
 
 Requirements: Windows x64, Visual Studio 2022 (C++ workload), CMake 3.24+, Git.
 
-1. Install the SDK host, either from the release zip (`gta6-mod-sdk.dll` only) or by building
-   [gta6-mod-sdk](https://github.com/KillianG/gta6-mod-sdk#quick-start).
+1. Install the SDK host by building
+   [gta6-mod-sdk](https://github.com/KillianG/gta6-mod-sdk#quick-start). The menu needs a host
+   with the game and menu APIs, so one from a release zip older than this version will not do:
+   the menu then says it needs a newer host.
 2. Clone this repo and build it. The build installs `CheatMenuMod.dll` into the mods folder:
 
    ```powershell
@@ -99,47 +102,23 @@ Requirements: Windows x64, Visual Studio 2022 (C++ workload), CMake 3.24+, Git.
    `-DFETCHCONTENT_SOURCE_DIR_GTA6_MOD_SDK=<path>` when you configure. To build without
    installing, add `-DGTA6_MOD_SDK_DEPLOY=OFF`.
 
-To hot reload the menu, rebuild it while it is loaded and press **F9** in game. The menu then
-shows "Hot reload complete" with its version for a few seconds, or "nothing new to load" when
-the DLL on disk has not changed.
+To hot reload the menu, rebuild it while it is loaded and press **F9** in game. The SDK then
+shows "Cheat Menu <version> loaded" for a few seconds, or "nothing new to load" when the DLL on
+disk has not changed. Switches that are on (god mode, unlimited ammo, the wanted setting) stay on
+across a reload: the SDK holds them.
 
 ## How it works
 
-Every address the menu uses is signature-checked and fails closed. The bindings (local player,
-waypoint, wallet, world clock, ped damage pipeline) are written up in the SDK's
+`src/mod.cpp` adds its rows to the SDK's menu when it loads, and each row calls the SDK's game
+API when you run or change it: `set_god_mode`, `set_unlimited_ammo`, `set_wanted_mode`,
+`add_cash`, `give_weapon`, `teleport_player`, `set_world_time`. The menu holds no address of the
+game and installs no hook.
+
+The bindings themselves are in the SDK, signature-checked and failing closed. How each one works
+(the ped damage event, the ammo setters, the crime state and chases, the loadout give, the wallet
+item) is written up in the SDK's
 [`docs/build-6AF783D4.md`](https://github.com/KillianG/gta6-mod-sdk/blob/main/docs/build-6AF783D4.md).
-
-**Weapons** go through the game's own NPC loadout code, with no write to the inventory:
-- The game gives NPCs weapons through loadouts (`0x1404DD290`). A loadout entry names an item
-  preset, and that entry is turned into an inventory transaction.
-- The menu hands the player a one-entry loadout of its own. A hook on the loadout lookup returns
-  it for the menu's id only.
-- The player's inventory is normally refused by the loadout gate (`0x1404DD0A0`). The gate is
-  forced open for the duration of the menu's own call only.
-- The give runs on the game's update thread. The rounds come from the entry's ammunition count.
-
-**Unlimited ammo** hooks the two routines that set a weapon's clip (`0x140DFA360`) and reserve
-(`0x140DFB290`). A write that would lower the count is turned into the present value, for the
-player's weapons only. A weapon is the player's when its ammo store (`weapon+0x348`) belongs to
-the player's ped: the store is a part of a larger object whose owner sits just before it
-(`[store - 8]`). Weapons with no store are left alone.
-
-**The wanted settings** work on the player's crime state (`0x144F68B80` maps a ped handle to
-it):
-- A wanted score (`+0x5F28`) is turned into a level (`+0x5F2C`) by `0x1409B1440`. The level most
-  of the game reads, at `+0xCC84`, is a copy refreshed every frame by `0x143BB4E00`; writing the
-  copy does nothing lasting.
-- Never wanted drops the player's crimes at two points: where a crime is created
-  (`0x1430170D0`, the crime names its culprit through its virtual call at `+0x2F0`) and where a
-  crime is filed against a crime state (`0x142DC30C0`). Crimes against the police only pass the
-  second.
-- A running chase is an object of its own (pool at `image+0x0A02CEB8`, suspect at `+0x2A78`).
-  Never wanted ends the player's chases with the game's own routine (`0x142F483A0`), then resets
-  the crime state with the game's reset (`0x142DC1550`).
-- An officer having the player in sight raises a separate status (`+0x5F84`, `0x140E4F470`),
-  which Never wanted blocks and clears (`0x1409B1BA0`).
-- Hide Clothes and Face empties the score before it becomes a level and resets the crime state
-  whenever something lands on it. It does not drop crimes or end chases.
+A new cheat starts there: add it to the SDK's game API, then add a row here.
 
 ## Known limitations
 
