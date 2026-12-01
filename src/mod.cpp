@@ -692,7 +692,7 @@ constexpr row rows[] = {
         teleport_value, nullptr, nullptr},
     {"God mode", "You take no damage. A vehicle you are in can still be damaged.", god_activate, nullptr, god_value,
         nullptr, nullptr},
-    {"One punch", "Any hit you land on a person is lethal: fists, bullets, anything. Hits on you are not changed.",
+    {"One punch", "Any hit you land on a person is lethal: fists, bullets, anything. It must land on them, not on a bike they ride.",
         punch_activate, nullptr, punch_value, nullptr, nullptr},
     {"Unlimited ammo", "Your own weapons stop counting down. Nobody else is affected.", ammo_activate, nullptr,
         ammo_value, nullptr, nullptr},
