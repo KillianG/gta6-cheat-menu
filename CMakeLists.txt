@@ -8,13 +8,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The SDK's C header and install script, at a pinned commit. It is only downloaded, not built:
-# this project builds the mod. The host comes from a release zip or from building gta6-mod-sdk.
+# this project builds the mod. The host comes from a release zip or from building gta6-mod-sdk,
+# at this commit or later: the menu needs its game and menu APIs.
 # To build against a local SDK checkout instead: -DFETCHCONTENT_SOURCE_DIR_GTA6_MOD_SDK=<path>
 include(FetchContent)
 FetchContent_Declare(
     gta6_mod_sdk
     GIT_REPOSITORY https://github.com/KillianG/gta6-mod-sdk.git
-    GIT_TAG 8a48cccb93716d5a44d6cf9c430669440eb9c41d
+    GIT_TAG b862f478afdeca2fb9617a11fb6cfcc92371586b
     # No CMakeLists.txt in this folder, so FetchContent_MakeAvailable only downloads the SDK.
     SOURCE_SUBDIR include
 )
