@@ -125,7 +125,7 @@ A new cheat starts there: add it to the SDK's game API, then add a row here.
 
 - **Frame generation:** its proxy swap chain hides the back buffer the overlay draws into. Either
   turn it off, or keep it and use the SDK's external window: create an empty file named
-  `external-window.txt` in `%LOCALAPPDATA%ictory\mods\gta6-mod-sdk` and restart the game. The
+  `external-window.txt` in `%LOCALAPPDATA%\victory\mods\gta6-mod-sdk` and restart the game. The
   menu is then drawn in a window of its own over the game, which needs a windowed or borderless
   game. See the SDK's
   [external window mode](https://github.com/KillianG/gta6-mod-sdk#external-window-mode). DLSS
