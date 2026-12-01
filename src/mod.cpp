@@ -14,7 +14,7 @@
 
 namespace {
 
-constexpr const char* mod_version = "0.13.0";
+constexpr const char* mod_version = "0.14.0";
 
 const victory_mod_host_api* host_api = nullptr;
 const victory_game_api* game = nullptr;
@@ -211,6 +211,36 @@ void VICTORY_MOD_CALL ammo_activate(void*) {
         return;
     }
     set_status(VICTORY_MENU_GOOD, on ? "Unlimited ammo ON: your own weapons stop counting down" : "Unlimited ammo OFF");
+}
+
+void VICTORY_MOD_CALL punch_activate(void*) {
+    if (!VICTORY_GAME_API_HAS(game, one_punch_counters)) {
+        set_status(VICTORY_MENU_BAD, "One punch needs a newer gta6-mod-sdk host; update gta6-mod-sdk.dll");
+        return;
+    }
+    const bool on = !game->one_punch();
+    if (game->set_one_punch(on) != VICTORY_GAME_OK) {
+        set_status(VICTORY_MENU_BAD, "One punch locked: damage code does not match build 6AF783D4");
+        return;
+    }
+    set_status(VICTORY_MENU_GOOD, on ? "One punch ON: whoever you hit goes down" : "One punch OFF");
+}
+
+void VICTORY_MOD_CALL punch_value(void*, char* out, size_t size) {
+    if (!VICTORY_GAME_API_HAS(game, one_punch_counters)) {
+        std::snprintf(out, size, "NEEDS NEWER SDK");
+        return;
+    }
+    if (locked(VICTORY_GAME_FEATURE_GOD_MODE, out, size)) {
+        return;
+    }
+    if (game->one_punch()) {
+        victory_counters counters{};
+        game->one_punch_counters(&counters);
+        std::snprintf(out, size, "ON  (%u/%u lethal)", counters.acted, counters.seen);
+    } else {
+        std::snprintf(out, size, "OFF");
+    }
 }
 
 // The jam calls came after the first hosts: an older host has no such members.
@@ -662,6 +692,8 @@ constexpr row rows[] = {
         teleport_value, nullptr, nullptr},
     {"God mode", "You take no damage. A vehicle you are in can still be damaged.", god_activate, nullptr, god_value,
         nullptr, nullptr},
+    {"One punch", "Any hit you land on a person is lethal: fists, bullets, anything. Hits on you are not changed.",
+        punch_activate, nullptr, punch_value, nullptr, nullptr},
     {"Unlimited ammo", "Your own weapons stop counting down. Nobody else is affected.", ammo_activate, nullptr,
         ammo_value, nullptr, nullptr},
     {"Jam their guns",
