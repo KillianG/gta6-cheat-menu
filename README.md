@@ -74,8 +74,9 @@ else: the DLLs link the C++ runtime statically.
        CheatMenuMod.dll        the menu; the host loads it
    ```
 
-3. Turn frame generation off in VIctory, otherwise the menu may not show (see
-   [limitations](#known-limitations)).
+3. Turn frame generation off in VIctory, or switch the SDK to its external window (see
+   [limitations](#known-limitations)): with frame generation on, the normal overlay may not show
+   or the game may not start.
 
 The log is `%LOCALAPPDATA%\victory\mods\gta6-mod-sdk\gta6-mod-sdk.log`. Attach it when you
 report a problem.
@@ -122,9 +123,13 @@ A new cheat starts there: add it to the SDK's game API, then add a row here.
 
 ## Known limitations
 
-- **Frame generation:** its proxy swap chain hides the back buffer the overlay draws into, so
-  turn it off. The menu still runs with frame generation on, but you may not see it. DLSS upscaling works either
-  way.
+- **Frame generation:** its proxy swap chain hides the back buffer the overlay draws into. Either
+  turn it off, or keep it and use the SDK's external window: create an empty file named
+  `external-window.txt` in `%LOCALAPPDATA%ictory\mods\gta6-mod-sdk` and restart the game. The
+  menu is then drawn in a window of its own over the game, which needs a windowed or borderless
+  game. See the SDK's
+  [external window mode](https://github.com/KillianG/gta6-mod-sdk#external-window-mode). DLSS
+  upscaling works either way.
 - Only one title build is recognized (see above).
 
 ## License
