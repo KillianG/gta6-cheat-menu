@@ -1,6 +1,6 @@
 # GTA 6 Cheat Menu
 
-An in-game cheat menu for GTA 6 running in [VIctory](https://github.com/trustno1-coder/VIctory-NVIDIA).
+An in-game cheat menu for GTA 6 running in Darner (formerly VIctory).
 It is a mod for [gta6-mod-sdk](https://github.com/KillianG/gta6-mod-sdk), which loads native DLL
 mods into the game. The menu itself is only rows and messages: the SDK draws the panel, and every
 cheat is a call into the SDK's game API.
@@ -61,29 +61,32 @@ language.
 
 ## Install (prebuilt)
 
-You need VIctory **`v2026.11.29.01` or later**, the first version with a mods folder. Nothing
+You need Darner, or VIctory **`v2026.11.29.01` or later**, the first version with a mods folder. Nothing
 else: the DLLs link the C++ runtime statically.
 
 1. Download the zip from the [latest release](https://github.com/KillianG/gta6-cheat-menu/releases/latest).
    It contains the SDK host and the menu.
-2. Copy its contents into `%LOCALAPPDATA%\victory\mods`:
+2. Copy its contents into `%LOCALAPPDATA%\darner\mods`:
 
    ```
-   %LOCALAPPDATA%\victory\mods\
-     gta6-mod-sdk.dll          the SDK host; VIctory loads it at every start
+   %LOCALAPPDATA%\darner\mods\
+     gta6-mod-sdk.dll          the SDK host; Darner loads it at every start
      gta6-mod-sdk\
        CheatMenuMod.dll        the menu; the host loads it
    ```
 
-3. Turn frame generation off in VIctory, or switch the SDK to its external window (see
+3. Turn frame generation off in Darner, or switch the SDK to its external window (see
    [limitations](#known-limitations)): with frame generation on, the normal overlay may not show
    or the game may not start.
 
-The log is `%LOCALAPPDATA%\victory\mods\gta6-mod-sdk\gta6-mod-sdk.log`. Attach it when you
+The log is `%LOCALAPPDATA%\darner\mods\gta6-mod-sdk\gta6-mod-sdk.log`. Attach it when you
 report a problem.
 
+With VIctory (Darner's name before `v2026.12.01`), the folder is `%LOCALAPPDATA%\victory\mods`
+instead.
+
 To uninstall, delete `gta6-mod-sdk.dll` and the `gta6-mod-sdk` folder from
-`%LOCALAPPDATA%\victory\mods`.
+`%LOCALAPPDATA%\darner\mods`.
 
 ## Build from source
 
@@ -126,7 +129,7 @@ A new cheat starts there: add it to the SDK's game API, then add a row here.
 
 - **Frame generation:** its proxy swap chain hides the back buffer the overlay draws into. Either
   turn it off, or keep it and use the SDK's external window: create an empty file named
-  `external-window.txt` in `%LOCALAPPDATA%\victory\mods\gta6-mod-sdk` and restart the game. The
+  `external-window.txt` in `%LOCALAPPDATA%\darner\mods\gta6-mod-sdk` and restart the game. The
   menu is then drawn in a window of its own over the game, which needs a windowed or borderless
   game. See the SDK's
   [external window mode](https://github.com/KillianG/gta6-mod-sdk#external-window-mode). DLSS

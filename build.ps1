@@ -20,7 +20,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $cmake --build $build --config Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$mods = Join-Path $env:LOCALAPPDATA "victory\mods"
+$mods = Join-Path $env:LOCALAPPDATA "darner\mods"
 Write-Host ("Installed CheatMenuMod.dll into " + (Join-Path $mods "gta6-mod-sdk"))
 if (-not (Test-Path -LiteralPath (Join-Path $mods "gta6-mod-sdk.dll") -PathType Leaf)) {
     Write-Warning ("The SDK host is not installed (" + (Join-Path $mods "gta6-mod-sdk.dll") + "): the menu will not load without it. See the README.")

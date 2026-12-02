@@ -15,7 +15,7 @@ include(FetchContent)
 FetchContent_Declare(
     gta6_mod_sdk
     GIT_REPOSITORY https://github.com/KillianG/gta6-mod-sdk.git
-    GIT_TAG b862f478afdeca2fb9617a11fb6cfcc92371586b
+    GIT_TAG 0f89a9a4c01d631e142d4f8b96552a7c274fbbcb
     # No CMakeLists.txt in this folder, so FetchContent_MakeAvailable only downloads the SDK.
     SOURCE_SUBDIR include
 )
@@ -30,7 +30,7 @@ set_target_properties(cheat_menu_mod PROPERTIES OUTPUT_NAME "CheatMenuMod")
 # Same settings as the SDK: each build installs the mod into the folder the SDK host loads mods
 # from, also while the game runs (press F9 in game to hot reload).
 file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}" gta6_local_app_data)
-set(GTA6_MOD_SDK_DEPLOY_DIR "${gta6_local_app_data}/victory/mods" CACHE PATH "VIctory's mods folder")
+set(GTA6_MOD_SDK_DEPLOY_DIR "${gta6_local_app_data}/darner/mods" CACHE PATH "Darner's mods folder")
 option(GTA6_MOD_SDK_DEPLOY "Install the mod into GTA6_MOD_SDK_DEPLOY_DIR/gta6-mod-sdk after each build" ON)
 
 if(GTA6_MOD_SDK_DEPLOY)
