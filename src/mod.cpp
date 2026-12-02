@@ -14,7 +14,7 @@
 
 namespace {
 
-constexpr const char* mod_version = "0.12.1";
+constexpr const char* mod_version = "0.13.0";
 
 const victory_mod_host_api* host_api = nullptr;
 const victory_game_api* game = nullptr;
@@ -176,7 +176,7 @@ void VICTORY_MOD_CALL teleport_value(void*, char* out, size_t size) {
 }
 
 // ---------------------------------------------------------------------------
-// God mode and unlimited ammo
+// God mode, unlimited ammo and jam their guns
 // ---------------------------------------------------------------------------
 
 void VICTORY_MOD_CALL god_activate(void*) {
@@ -211,6 +211,41 @@ void VICTORY_MOD_CALL ammo_activate(void*) {
         return;
     }
     set_status(VICTORY_MENU_GOOD, on ? "Unlimited ammo ON: your own weapons stop counting down" : "Unlimited ammo OFF");
+}
+
+// The jam calls came after the first hosts: an older host has no such members.
+bool jam_supported() {
+    return VICTORY_GAME_API_HAS(game, jam_guns_counters);
+}
+
+void VICTORY_MOD_CALL jam_activate(void*) {
+    if (!jam_supported()) {
+        set_status(VICTORY_MENU_BAD, "Jam their guns needs a newer gta6-mod-sdk host; update gta6-mod-sdk.dll");
+        return;
+    }
+    const bool on = !game->jam_guns();
+    if (game->set_jam_guns(on) != VICTORY_GAME_OK) {
+        set_status(VICTORY_MENU_BAD, "Jam their guns locked: ammo code does not match build 6AF783D4");
+        return;
+    }
+    set_status(VICTORY_MENU_GOOD, on ? "Jam their guns ON: everyone else's gun runs dry" : "Jam their guns OFF");
+}
+
+void VICTORY_MOD_CALL jam_value(void*, char* out, size_t size) {
+    if (!jam_supported()) {
+        std::snprintf(out, size, "NEEDS NEWER SDK");
+        return;
+    }
+    if (locked(VICTORY_GAME_FEATURE_UNLIMITED_AMMO, out, size)) {
+        return;
+    }
+    if (game->jam_guns()) {
+        victory_counters counters{};
+        game->jam_guns_counters(&counters);
+        std::snprintf(out, size, "ON  (%u/%u emptied)", counters.acted, counters.seen);
+    } else {
+        std::snprintf(out, size, "OFF");
+    }
 }
 
 void VICTORY_MOD_CALL ammo_value(void*, char* out, size_t size) {
@@ -629,6 +664,9 @@ constexpr row rows[] = {
         nullptr, nullptr},
     {"Unlimited ammo", "Your own weapons stop counting down. Nobody else is affected.", ammo_activate, nullptr,
         ammo_value, nullptr, nullptr},
+    {"Jam their guns",
+        "Everyone else's gun runs dry after its next shot, and reloading does not help. Yours are not affected.",
+        jam_activate, nullptr, jam_value, nullptr, nullptr},
     {"Wanted", wanted_descriptions[0], wanted_activate, wanted_adjust, wanted_value, wanted_describe, nullptr},
     {"Add money", "Adds the chosen amount to your cash. Missions may reject unbelievable sums.", money_activate,
         money_adjust, money_value, nullptr, nullptr},

@@ -14,6 +14,7 @@ cheat is a call into the SDK's game API.
 |---|---|
 | God mode (player) | ✅ Blocks the ped damage event for the local player: bullets, falls, explosions, vehicles. The row shows `blocked/seen` hit counters |
 | Unlimited ammo (player) | ✅ Your own weapons stop counting down, clip and reserve. Other peds are not affected, so police still run through their ammunition and reload. The row shows `held/seen` counters |
+| Jam their guns | ✅ Everyone else's gun runs dry after its next shot, and reloading puts nothing in. Your own weapons are not affected. It applies to every gun in the game, with no range, and only while it is on. The row shows `emptied/seen` counters |
 | Wanted | 🚧 One row with three settings, see [below](#the-wanted-row). It works with known gaps |
 | Teleport to waypoint | ✅ Works across the whole map; the title streams the destination in |
 | Add money | ✅ Cash goes up at once; the HUD shows it on the next purchase |
