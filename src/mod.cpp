@@ -24,6 +24,10 @@ constexpr float teleport_height = 1.0f; // above the ground under the waypoint
 constexpr int money_step_small = 1000;
 constexpr int money_step_large = 100000;
 constexpr int money_amount_max = 1000000000;
+// Two players found that the game refuses purchases while the balance is implausibly high (about
+// $4 billion in one case) and takes them again once it is back in the thousands. Where the line
+// is, nobody knows, so the menu only warns, and from well below anything seen to fail.
+constexpr int64_t money_warning_level = 100000;
 constexpr uint32_t weapon_rounds = 500; // given with each weapon
 
 int world_hour = 12;
@@ -373,6 +377,11 @@ void VICTORY_MOD_CALL money_activate(void*) {
         char after_text[48];
         format_money(before_text, sizeof(before_text), before);
         format_money(after_text, sizeof(after_text), after);
+        if (after > money_warning_level) {
+            set_status(VICTORY_MENU_INFO,
+                "Cash %s -> %s. Warning: a balance this high can make the game refuse purchases", before_text, after_text);
+            break;
+        }
         // The HUD counter itself only redraws on a real transaction.
         set_status(VICTORY_MENU_GOOD, "Cash %s -> %s (HUD counter updates on your next purchase)", before_text,
             after_text);
@@ -406,6 +415,16 @@ void VICTORY_MOD_CALL money_activate(void*) {
 void VICTORY_MOD_CALL money_adjust(void*, int direction, int large, int) {
     const int step = large ? money_step_large : money_step_small;
     money_amount = std::clamp(money_amount + direction * step, money_step_small, money_amount_max);
+}
+
+// The description turns into a warning when the balance is, or would become, very high.
+const char* VICTORY_MOD_CALL money_describe(void*) {
+    if (wallet_result == VICTORY_GAME_OK && wallet.cash + money_amount > money_warning_level) {
+        return wallet.cash > money_warning_level
+            ? "Warning: your balance is very high. The game can refuse purchases until it is back in the thousands."
+            : "Warning: this would make your balance very high, and the game can then refuse purchases. A few thousand is known to work.";
+    }
+    return nullptr; // the row's own description
 }
 
 void VICTORY_MOD_CALL money_value(void*, char* out, size_t size) {
@@ -668,8 +687,8 @@ constexpr row rows[] = {
         "Everyone else's gun runs dry after its next shot, and reloading does not help. Yours are not affected.",
         jam_activate, nullptr, jam_value, nullptr, nullptr},
     {"Wanted", wanted_descriptions[0], wanted_activate, wanted_adjust, wanted_value, wanted_describe, nullptr},
-    {"Add money", "Adds the chosen amount to your cash. Missions may reject unbelievable sums.", money_activate,
-        money_adjust, money_value, nullptr, nullptr},
+    {"Add money", "Adds the chosen amount to your cash. Keep it modest: a few thousand is known to work.", money_activate,
+        money_adjust, money_value, money_describe, nullptr},
     {"Give weapon", "Gives you the chosen weapon. Shift steps through the list ten at a time.", weapon_activate,
         weapon_adjust, weapon_value, nullptr, nullptr},
     {"Spawn vehicle", "Spawns the chosen vehicle next to you.", spawn_activate, spawn_adjust, spawn_value, nullptr,

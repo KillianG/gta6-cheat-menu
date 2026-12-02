@@ -17,7 +17,7 @@ cheat is a call into the SDK's game API.
 | Jam their guns | ✅ Everyone else's gun runs dry after its next shot, and reloading puts nothing in. Your own weapons are not affected. It applies to every gun in the game, with no range, and only while it is on. The row shows `emptied/seen` counters |
 | Wanted | 🚧 One row with three settings, see [below](#the-wanted-row). It works with known gaps |
 | Teleport to waypoint | ✅ Works across the whole map; the title streams the destination in |
-| Add money | ✅ Cash goes up at once; the HUD shows it on the next purchase |
+| Add money | ✅ Cash goes up at once; the HUD shows it on the next purchase. The game can refuse purchases while the balance is implausibly high (seen at about $4 billion; a few thousand works), so the row warns when the balance is, or would go, above $100,000 |
 | Set time of day | ✅ |
 | Give weapon | ✅ Every weapon the game defines with a real model (115 on this build: pistols, rifles, shotguns, SMGs, melee, throwables), listed by its in-game name in the game's language and given at once with 500 rounds. See below for the carry limit |
 | Spawn vehicle | ⛔ Hidden for now: the vehicle is created but never inserted into the world, and the game crashes a little later. The SDK keeps the feature switched off |
