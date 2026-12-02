@@ -23,6 +23,10 @@ cheat is a call into the SDK's game API.
 | Spawn vehicle | ⛔ Hidden for now: the vehicle is created but never inserted into the world, and the game crashes a little later. The SDK keeps the feature switched off |
 | God mode (vehicle) | 🚧 Research in progress |
 
+If the menu's keys also move the game (the arrow keys are the D-pad, Enter is the A button), change
+them in `menu-keys.txt`, in the folder with the mods and the log; the menu says so at the bottom.
+The keys below are the defaults.
+
 In game, press **F5** to open the menu. Arrow keys move and change values (**Shift** for x100,
 x10 on the weapon list), **Enter** runs the selected row. A line under the rows describes the
 selected one.
