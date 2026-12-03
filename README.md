@@ -13,6 +13,7 @@ cheat is a call into the SDK's game API.
 | Feature | Status |
 |---|---|
 | God mode (player) | ✅ Blocks the ped damage event for the local player: bullets, falls, explosions, vehicles. The row shows `blocked/seen` hit counters |
+| One punch | ✅ Any hit you land on a person is lethal: fists, bullets, breaking out of an officer's hold. It works through body armour and on SWAT, though the hit marker then stays white. The hit has to land on the person: if it lands on a bicycle they are riding, they are not killed. Hits on you are not changed, and vehicles are not affected. The row shows `lethal/seen` counters |
 | Unlimited ammo (player) | ✅ Your own weapons stop counting down, clip and reserve. Other peds are not affected, so police still run through their ammunition and reload. The row shows `held/seen` counters |
 | Jam their guns | ✅ Everyone else's gun runs dry after its next shot, and reloading puts nothing in. Your own weapons are not affected. It applies to every gun in the game, with no range, and only while it is on. The row shows `emptied/seen` counters |
 | Wanted | 🚧 One row with three settings, see [below](#the-wanted-row). It works with known gaps |
